@@ -9,7 +9,7 @@ const headers = {
 export default defineConfig({
   plugins: [react()],
   optimizeDeps: { include: ["@huggingface/transformers"] },
-  server: { headers },
-  preview: { headers },
+  server: { headers, proxy: { "/api": { target: "http://127.0.0.1:8000", rewrite: (path) => path.replace(/^\/api/, "") } } },
+  preview: { headers, proxy: { "/api": { target: "http://127.0.0.1:8000", rewrite: (path) => path.replace(/^\/api/, "") } } },
   worker: { format: "es" },
 });

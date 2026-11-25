@@ -17,3 +17,8 @@ Abra o endereço local exibido pelo Vite, geralmente `http://localhost:5173`. Cl
 A interface usa React e Vite. O preparo baixa cerca de 250 MB de pesos do Whisper Small e os salva em `public/models/`. O Transformers.js roda o modelo em um Web Worker com WebAssembly. Depois do preparo, o áudio e a transcrição permanecem no navegador. O primeiro uso de cada aba carrega o modelo na memória. [Whisper Small ONNX](https://huggingface.co/onnx-community/whisper-small) · [Transformers.js](https://huggingface.co/docs/transformers.js)
 
 Use `npm run build` para gerar a aplicação estática e `npm run preview` para conferi-la localmente.
+
+
+## Integração com a API
+
+Inicie também a [API do agente](../api-agente/README.md) na porta 8000. Após parar a gravação, o frontend envia a transcrição final para a API através do proxy do Vite e mostra a interpretação. Uma pergunta de esclarecimento pede uma nova gravação com o comando completo.

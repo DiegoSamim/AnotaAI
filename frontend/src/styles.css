@@ -369,3 +369,42 @@ body {
     transition: none;
   }
 }
+
+.interpreted, .result-status {
+  margin-top: 1.5rem;
+  padding-top: 1.25rem;
+  border-top: 1px solid #ece4d9;
+}
+.interpreted h3 {
+  margin: 0;
+  font-size: 1rem;
+}
+.interpreted p, .result-status p {
+  margin: 0.75rem 0;
+  line-height: 1.5;
+}
+.interpreted ul {
+  margin: 0.75rem 0 0;
+  padding: 0;
+  list-style: none;
+}
+.interpreted li {
+  display: flex;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 0.55rem 0;
+  border-bottom: 1px solid #ece4d9;
+}
+.interpreted li span {
+  color: #746259;
+  text-align: right;
+}
+.retry-button {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: #923b27;
+  font: inherit;
+  text-decoration: underline;
+  cursor: pointer;
+}

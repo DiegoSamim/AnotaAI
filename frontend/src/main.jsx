@@ -1,4 +1,5 @@
 import { createRoot } from "react-dom/client";
+import { useEffect, useState } from "react";
 import { useDictation } from "./use-dictation.js";
 import "./styles.css";
 
@@ -6,7 +7,41 @@ const waveformBars = Array.from({ length: 11 }, (_, index) => index);
 
 function App() {
   const { state, message, transcript, toggle } = useDictation();
-  const busy = ["loading", "permission", "finishing", "unsupported"].includes(state);
+  const [result, setResult] = useState(null);
+  const [interpretation, setInterpretation] = useState("idle");
+  const [error, setError] = useState("");
+  const [attempt, setAttempt] = useState(0);
+  const busy = ["loading", "permission", "finishing", "unsupported"].includes(state) || interpretation === "loading";
+
+  useEffect(() => {
+    if (state !== "complete" || !transcript) {
+      setResult(null);
+      setInterpretation("idle");
+      setError("");
+      return;
+    }
+
+    const controller = new AbortController();
+    setResult(null);
+    setInterpretation("loading");
+    setError("");
+    fetch("/api/comandos/interpretar", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ transcricao: transcript }),
+      signal: controller.signal,
+    }).then(async (response) => {
+      const data = await response.json().catch(() => null);
+      if (!response.ok) throw new Error(typeof data?.detail === "string" ? data.detail : "Não foi possível interpretar a transcrição.");
+      setResult(data);
+      setInterpretation("complete");
+    }).catch((err) => {
+      if (err.name === "AbortError") return;
+      setError(err.message === "Failed to fetch" ? "Não foi possível conectar à API. Verifique se ela está em execução." : err.message);
+      setInterpretation("error");
+    });
+    return () => controller.abort();
+  }, [state, transcript, attempt]);
   const labels = {
     loading: "Preparando…",
     permission: "Aguardando microfone…",
@@ -63,6 +98,12 @@ function App() {
               <p id="transcription-placeholder">O pedido ditado aparece aqui.</p>
             )}
           </div>
+          {interpretation === "loading" && <p className="result-status" role="status">Interpretando a transcrição…</p>}
+          {interpretation === "error" && <div className="result-status" role="alert"><p>{error}</p><button type="button" className="retry-button" onClick={() => setAttempt((value) => value + 1)}>Tentar interpretação novamente</button></div>}
+          {result && <div className="interpreted" aria-live="polite">
+            <h3>{result.status === "precisa_esclarecimento" ? "Esclarecimento" : result.acao === "registrar_pedido" ? "Pedido interpretado" : "Reposição interpretada"}</h3>
+            {result.pergunta ? <p>{result.pergunta} Grave novamente o comando completo.</p> : <ul>{result.itens.map((item, index) => <li key={index}><strong>{item.nome}</strong><span>{item.quantidade == null ? "Quantidade a definir" : `${item.quantidade}${item.unidade ? ` ${item.unidade}` : ""}`}{item.variacao ? ` · ${item.variacao}` : ""}</span></li>)}</ul>}
+          </div>}
         </section>
       </main>
     </>
