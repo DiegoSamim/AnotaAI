@@ -170,7 +170,7 @@ AnotaAI/
 Requisitos: Docker com Docker Compose e uma chave gratuita do Gemini ([criar aqui](https://aistudio.google.com/apikey)).
 
 ```sh
-git clone <url-do-repositorio>
+git clone https://github.com/DiegoSamim/AnotaAI.git
 cd AnotaAI
 cp .env.example .env        # abra o .env e preencha GEMINI_API_KEY
 docker compose up --build
