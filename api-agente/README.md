@@ -26,4 +26,10 @@ curl -X POST http://127.0.0.1:8000/comandos/interpretar \
 
 A resposta contém status, acao, itens e pergunta. Para esclarecer uma ambiguidade, grave o comando completo novamente. Configurar uma chave gratuita e verificar cotas no [Google AI Studio](https://aistudio.google.com/). Os dados enviados no nível gratuito podem ser usados para melhorar os serviços do Google; utilize dados fictícios na demonstração. O modelo pode ser alterado em GEMINI_MODEL.
 
-O workflow n8n, a gravação de pedidos e o envio de e-mail serão implementados na próxima etapa.
+O fluxo do n8n registra pedidos e envia reposições à caixa local de demonstração.
+
+## Executar o comando no n8n
+
+Inicie e configure os serviços conforme [o guia do n8n](../n8n/README.md). Ajuste `N8N_WEBHOOK_URL` no `.env` para a URL de produção do workflow e reinicie a API.
+
+`POST /comandos` recebe `{"transcricao":"..."}`, interpreta a fala e envia comandos executáveis ao n8n. O endpoint `POST /comandos/interpretar` permanece disponível para testar apenas a interpretação.

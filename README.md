@@ -10,4 +10,4 @@ O projeto tem uma [interface React](frontend/README.md) e uma [API do agente](ap
 2. Em outro terminal, siga o [guia do frontend](frontend/README.md) e execute o Vite.
 3. Grave o comando e pare de ouvir. A página exibirá a transcrição e a interpretação ou uma pergunta de esclarecimento.
 
-A integração com n8n, o registro de pedidos e o envio de reposição serão feitos na próxima etapa.
+O fluxo do n8n registra os pedidos em uma Data Table e encaminha reposições à caixa local Mailpit. Siga o [guia passo a passo](n8n/README.md) para configurar e testar a automação.

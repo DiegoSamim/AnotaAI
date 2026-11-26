@@ -21,4 +21,4 @@ Use `npm run build` para gerar a aplicação estática e `npm run preview` para 
 
 ## Integração com a API
 
-Inicie também a [API do agente](../api-agente/README.md) na porta 8000. Após parar a gravação, o frontend envia a transcrição final para a API através do proxy do Vite e mostra a interpretação. Uma pergunta de esclarecimento pede uma nova gravação com o comando completo.
+Inicie também a [API do agente](../api-agente/README.md) na porta 8000. Após parar a gravação, o frontend envia a transcrição final para a API através do proxy do Vite e mostra o resultado da automação. Configure antes o n8n seguindo o [guia](../n8n/README.md). Uma pergunta de esclarecimento pede uma nova gravação com o comando completo.

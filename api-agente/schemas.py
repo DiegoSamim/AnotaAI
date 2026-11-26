@@ -48,3 +48,9 @@ class Interpretacao(BaseModel):
 
 class Resposta(Interpretacao):
     status: Literal["interpretado", "precisa_esclarecimento"]
+
+
+class Executado(Interpretacao):
+    status: Literal["executado"]
+    comando_id: str
+    referencia: str | None

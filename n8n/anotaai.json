@@ -1,0 +1,208 @@
+{
+  "name": "AnotaAI — Pedidos e reposição",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "anotaai",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "e592ac5e-4804-4c89-911a-8fd91fd4d281",
+      "name": "Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.1,
+      "position": [
+        0,
+        180
+      ],
+      "webhookId": "a7212c71-3afd-4098-a2b3-1b19a55ad3d3"
+    },
+    {
+      "parameters": {
+        "mode": "expression",
+        "numberOutputs": 3,
+        "output": "={{ $json.body.acao === 'registrar_pedido' ? 0 : $json.body.acao === 'enviar_reposicao' ? 1 : 2 }}",
+        "options": {}
+      },
+      "id": "57198f78-08c4-47ee-bd8e-91dbff0f2538",
+      "name": "Escolher ação",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [
+        220,
+        180
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "row",
+        "operation": "upsert",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "pedidos"
+        },
+        "matchType": "allConditions",
+        "filters": {
+          "conditions": [
+            {
+              "keyName": "comando_id",
+              "condition": "eq",
+              "keyValue": "={{ $json.body.comando_id }}"
+            }
+          ]
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "comando_id": "={{ $json.body.comando_id }}",
+            "itens_json": "={{ JSON.stringify($json.body.itens) }}"
+          }
+        },
+        "options": {}
+      },
+      "id": "52cbb58a-a5a7-43e1-a019-a224d15bc0ef",
+      "name": "Salvar pedido",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        450,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "fromEmail": "anotaai@exemplo.local",
+        "toEmail": "responsavel@exemplo.local",
+        "subject": "Lista de reposição",
+        "emailFormat": "text",
+        "text": "={{ 'Itens para comprar\\n\\n' + $json.body.itens.map(item => '- ' + item.nome + ' — ' + (item.quantidade == null ? 'quantidade a definir' : item.quantidade + (item.unidade ? ' ' + item.unidade : '')) + (item.variacao ? ' (' + item.variacao + ')' : '')).join('\\n') }}",
+        "options": {}
+      },
+      "id": "eb90fb04-48f3-474e-ba28-7628d4d69c65",
+      "name": "Enviar reposição",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [
+        450,
+        180
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { status: 'executado', acao: $('Webhook').first().json.body.acao, comando_id: $('Webhook').first().json.body.comando_id } }}",
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "id": "fdcd38df-6e55-481e-adbd-2182731a7dd7",
+      "name": "Confirmar pedido",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        700,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { status: 'executado', acao: $('Webhook').first().json.body.acao, comando_id: $('Webhook').first().json.body.comando_id } }}",
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "id": "8d9eb1e9-bdeb-4de8-8227-729fb5d36993",
+      "name": "Confirmar reposição",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        700,
+        180
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { error: 'Ação desconhecida' } }}",
+        "options": {
+          "responseCode": 400
+        }
+      },
+      "id": "f8643bd0-8a06-4317-bd4d-bed0fc31cf6f",
+      "name": "Ação inválida",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        450,
+        370
+      ]
+    }
+  ],
+  "connections": {
+    "Webhook": {
+      "main": [
+        [
+          {
+            "node": "Escolher ação",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Escolher ação": {
+      "main": [
+        [
+          {
+            "node": "Salvar pedido",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Enviar reposição",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Ação inválida",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Salvar pedido": {
+      "main": [
+        [
+          {
+            "node": "Confirmar pedido",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Enviar reposição": {
+      "main": [
+        [
+          {
+            "node": "Confirmar reposição",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "active": false
+}

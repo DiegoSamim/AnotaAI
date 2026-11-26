@@ -10,6 +10,7 @@ function App() {
   const [result, setResult] = useState(null);
   const [interpretation, setInterpretation] = useState("idle");
   const [error, setError] = useState("");
+  const [uncertain, setUncertain] = useState(false);
   const [attempt, setAttempt] = useState(0);
   const busy = ["loading", "permission", "finishing", "unsupported"].includes(state) || interpretation === "loading";
 
@@ -18,6 +19,7 @@ function App() {
       setResult(null);
       setInterpretation("idle");
       setError("");
+      setUncertain(false);
       return;
     }
 
@@ -25,14 +27,22 @@ function App() {
     setResult(null);
     setInterpretation("loading");
     setError("");
-    fetch("/api/comandos/interpretar", {
+    setUncertain(false);
+    fetch("/api/comandos", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ transcricao: transcript }),
       signal: controller.signal,
     }).then(async (response) => {
       const data = await response.json().catch(() => null);
-      if (!response.ok) throw new Error(typeof data?.detail === "string" ? data.detail : "Não foi possível interpretar a transcrição.");
+      if (!response.ok) {
+        const detail = data?.detail;
+        if (detail && typeof detail === "object" && detail.comando_id) {
+          setUncertain(true);
+          throw new Error(`${detail.message} Referência: ${detail.comando_id}. Confira o histórico do n8n antes de gravar novamente.`);
+        }
+        throw new Error(typeof detail === "string" ? detail : "Não foi possível processar o comando.");
+      }
       setResult(data);
       setInterpretation("complete");
     }).catch((err) => {
@@ -99,10 +109,11 @@ function App() {
             )}
           </div>
           {interpretation === "loading" && <p className="result-status" role="status">Interpretando a transcrição…</p>}
-          {interpretation === "error" && <div className="result-status" role="alert"><p>{error}</p><button type="button" className="retry-button" onClick={() => setAttempt((value) => value + 1)}>Tentar interpretação novamente</button></div>}
+          {interpretation === "error" && <div className="result-status" role="alert"><p>{error}</p>{!uncertain && <button type="button" className="retry-button" onClick={() => setAttempt((value) => value + 1)}>Tentar novamente</button>}</div>}
           {result && <div className="interpreted" aria-live="polite">
-            <h3>{result.status === "precisa_esclarecimento" ? "Esclarecimento" : result.acao === "registrar_pedido" ? "Pedido interpretado" : "Reposição interpretada"}</h3>
+            <h3>{result.status === "precisa_esclarecimento" ? "Esclarecimento" : result.acao === "registrar_pedido" ? "Pedido registrado" : "Reposição enviada à caixa de teste"}</h3>
             {result.pergunta ? <p>{result.pergunta} Grave novamente o comando completo.</p> : <ul>{result.itens.map((item, index) => <li key={index}><strong>{item.nome}</strong><span>{item.quantidade == null ? "Quantidade a definir" : `${item.quantidade}${item.unidade ? ` ${item.unidade}` : ""}`}{item.variacao ? ` · ${item.variacao}` : ""}</span></li>)}</ul>}
+            {result.referencia && <p>Referência: {result.referencia}</p>}
           </div>}
         </section>
       </main>

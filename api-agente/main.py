@@ -1,6 +1,9 @@
 import asyncio
 import logging
 import os
+from uuid import uuid4
+
+import httpx
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -9,7 +12,7 @@ from google import genai
 from google.genai import errors, types
 from pydantic import ValidationError
 
-from schemas import Entrada, Interpretacao, Resposta
+from schemas import Entrada, Executado, Interpretacao, Resposta
 
 load_dotenv(Path(__file__).with_name(".env"))
 PROMPT = Path(__file__).with_name("prompt.txt").read_text(encoding="utf-8")
@@ -53,3 +56,42 @@ async def interpretar(entrada: Entrada):
 
     status = "precisa_esclarecimento" if resultado.acao == "pedir_esclarecimento" else "interpretado"
     return Resposta(**resultado.model_dump(), status=status)
+
+
+@app.post("/comandos", response_model=Resposta | Executado)
+async def executar(entrada: Entrada):
+    interpretacao = await interpretar(entrada)
+    if interpretacao.status == "precisa_esclarecimento":
+        return interpretacao
+
+    comando_id = str(uuid4())
+    url = os.getenv("N8N_WEBHOOK_URL", "http://127.0.0.1:5678/webhook/anotaai")
+    payload = interpretacao.model_dump(exclude={"status"})
+    payload["comando_id"] = comando_id
+    detalhe = {"message": "Não foi possível confirmar a execução.", "comando_id": comando_id}
+
+    try:
+        async with httpx.AsyncClient(timeout=20, follow_redirects=False) as cliente:
+            resposta = await cliente.post(url, json=payload)
+        resposta.raise_for_status()
+        confirmacao = resposta.json()
+        if not isinstance(confirmacao, dict) or any(
+            confirmacao.get(chave) != esperado
+            for chave, esperado in {
+                "status": "executado",
+                "acao": interpretacao.acao,
+                "comando_id": comando_id,
+            }.items()
+        ):
+            raise ValueError("Confirmação inválida.")
+    except httpx.TimeoutException:
+        raise HTTPException(status_code=504, detail=detalhe)
+    except (httpx.HTTPError, ValueError):
+        raise HTTPException(status_code=502, detail=detalhe)
+
+    return Executado(
+        **interpretacao.model_dump(exclude={"status"}),
+        status="executado",
+        comando_id=comando_id,
+        referencia=comando_id if interpretacao.acao == "registrar_pedido" else None,
+    )
