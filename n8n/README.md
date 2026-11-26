@@ -2,6 +2,8 @@
 
 O n8n recebe os comandos da API e escolhe a ação. Pedidos vão para uma tabela. Reposições vão para a caixa local Mailpit, que representa um contato de demonstração. Nenhum e-mail sai para a internet.
 
+> **Usando `docker compose up --build` na raiz?** Então nada abaixo é necessário. O n8n cria a conta local (`admin@anotaai.local` / `Anotaai123`), a credencial SMTP, a tabela `pedidos` e publica o fluxo sozinho, usando os arquivos de [`setup/`](setup/) e o script [`docker/n8n-entrypoint.sh`](../docker/n8n-entrypoint.sh). Este guia serve para configurar à mão ou entender cada passo.
+
 ## 1. Iniciar os serviços
 
 Na raiz do projeto, execute:
@@ -30,7 +32,7 @@ Se o Docker informar permissão negada, verifique se o serviço Docker está em 
    - Port: `1025`
    - User e Password: `teste` em ambos os campos.
    - SSL/TLS: desligado. Em **Disable STARTTLS**, selecione ligado.
-4. Salve a credencial e associe-a ao nó. A caixa Mailpit local aceita esses dados fictícios.
+4. Salve a credencial e associe-a ao nó (o JSON já referencia uma credencial `anotaai-smtp`, que pode aparecer como não encontrada: selecione a que você criou). A caixa Mailpit local aceita esses dados fictícios.
 5. Confira os nós: **Webhook** recebe o JSON; **Escolher ação** envia para **Salvar pedido** ou **Enviar reposição**; os nós **Confirmar** respondem à API. A saída 2 do Switch rejeita ações desconhecidas.
 6. Salve o fluxo. No **Webhook**, clique em **Listen for test event** e use a URL de teste indicada pelo próprio nó.
 
