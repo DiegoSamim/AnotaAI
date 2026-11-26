@@ -46,6 +46,14 @@ class Interpretacao(BaseModel):
                     raise ValueError("Quantidade de pedido deve ser inteira e positiva.")
         return self
 
+class Execucao(Interpretacao):
+    @model_validator(mode="after")
+    def validar_executavel(self):
+        if self.acao == "pedir_esclarecimento":
+            raise ValueError("Esclarecimento não pode ser executado.")
+        return self
+
+
 class Resposta(Interpretacao):
     status: Literal["interpretado", "precisa_esclarecimento"]
 

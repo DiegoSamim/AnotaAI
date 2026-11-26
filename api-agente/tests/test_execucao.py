@@ -3,9 +3,10 @@ from unittest.mock import AsyncMock, patch
 
 import httpx
 from fastapi import HTTPException
+from pydantic import ValidationError
 
-from main import executar
-from schemas import Entrada, Resposta
+from main import executar, executar_interpretacao
+from schemas import Entrada, Execucao, Resposta
 
 
 class ExecucaoTests(unittest.IsolatedAsyncioTestCase):
@@ -77,6 +78,33 @@ class ExecucaoTests(unittest.IsolatedAsyncioTestCase):
             await executar(self.entrada)
         self.assertEqual(erro.exception.status_code, 502)
         self.assertTrue(erro.exception.detail["comando_id"])
+
+    async def test_executar_interpretacao_de_reposicao_sem_referencia(self):
+        reposicao = Execucao(
+            acao="enviar_reposicao",
+            itens=[{"nome": "Pão", "quantidade": None, "unidade": None, "variacao": None}],
+            pergunta=None,
+        )
+
+        async def enviar(url, json):
+            return httpx.Response(
+                200,
+                json={"status": "executado", "acao": json["acao"], "comando_id": json["comando_id"]},
+                request=httpx.Request("POST", url),
+            )
+
+        cliente = AsyncMock()
+        cliente.__aenter__.return_value = cliente
+        cliente.post.side_effect = enviar
+        with patch("main.httpx.AsyncClient", return_value=cliente):
+            resposta = await executar_interpretacao(reposicao)
+        self.assertEqual(resposta.status, "executado")
+        self.assertIsNone(resposta.referencia)
+        cliente.post.assert_awaited_once()
+
+    def test_execucao_rejeita_esclarecimento(self):
+        with self.assertRaises(ValidationError):
+            Execucao(acao="pedir_esclarecimento", itens=[], pergunta="Quais itens?")
 
 
 if __name__ == "__main__":

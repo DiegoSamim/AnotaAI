@@ -12,7 +12,7 @@ from google import genai
 from google.genai import errors, types
 from pydantic import ValidationError
 
-from schemas import Entrada, Executado, Interpretacao, Resposta
+from schemas import Entrada, Execucao, Executado, Interpretacao, Resposta
 
 load_dotenv(Path(__file__).with_name(".env"))
 PROMPT = Path(__file__).with_name("prompt.txt").read_text(encoding="utf-8")
@@ -63,10 +63,18 @@ async def executar(entrada: Entrada):
     interpretacao = await interpretar(entrada)
     if interpretacao.status == "precisa_esclarecimento":
         return interpretacao
+    return await enviar_ao_n8n(interpretacao)
 
+
+@app.post("/comandos/executar", response_model=Executado)
+async def executar_interpretacao(execucao: Execucao):
+    return await enviar_ao_n8n(execucao)
+
+
+async def enviar_ao_n8n(interpretacao: Interpretacao) -> Executado:
     comando_id = str(uuid4())
     url = os.getenv("N8N_WEBHOOK_URL", "http://127.0.0.1:5678/webhook/anotaai")
-    payload = interpretacao.model_dump(exclude={"status"})
+    payload = interpretacao.model_dump(include={"acao", "itens", "pergunta"})
     payload["comando_id"] = comando_id
     detalhe = {"message": "Não foi possível confirmar a execução.", "comando_id": comando_id}
 
@@ -90,7 +98,7 @@ async def executar(entrada: Entrada):
         raise HTTPException(status_code=502, detail=detalhe)
 
     return Executado(
-        **interpretacao.model_dump(exclude={"status"}),
+        **interpretacao.model_dump(include={"acao", "itens", "pergunta"}),
         status="executado",
         comando_id=comando_id,
         referencia=comando_id if interpretacao.acao == "registrar_pedido" else None,

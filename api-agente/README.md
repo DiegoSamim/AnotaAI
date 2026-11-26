@@ -33,3 +33,5 @@ O fluxo do n8n registra pedidos e envia reposições à caixa local de demonstra
 Inicie e configure os serviços conforme [o guia do n8n](../n8n/README.md). Ajuste `N8N_WEBHOOK_URL` no `.env` para a URL de produção do workflow e reinicie a API.
 
 `POST /comandos` recebe `{"transcricao":"..."}`, interpreta a fala e envia comandos executáveis ao n8n. O endpoint `POST /comandos/interpretar` permanece disponível para testar apenas a interpretação.
+
+`POST /comandos/executar` recebe uma interpretação já feita (`{"acao","itens","pergunta"}`) e a envia ao n8n sem chamar o Gemini de novo. Rejeita `pedir_esclarecimento` com 422. O frontend usa `/interpretar` e depois `/executar`, para mostrar cada etapa da timeline quando ela termina de verdade.
