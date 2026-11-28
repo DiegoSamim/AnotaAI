@@ -35,3 +35,11 @@ Inicie e configure os serviços conforme [o guia do n8n](../n8n/README.md). Ajus
 `POST /comandos` recebe `{"transcricao":"..."}`, interpreta a fala e envia comandos executáveis ao n8n. O endpoint `POST /comandos/interpretar` permanece disponível para testar apenas a interpretação.
 
 `POST /comandos/executar` recebe uma interpretação já feita (`{"acao","itens","pergunta"}`) e a envia ao n8n sem chamar o Gemini de novo. Rejeita `pedir_esclarecimento` com 422. O frontend usa `/interpretar` e depois `/executar`, para mostrar cada etapa da timeline quando ela termina de verdade.
+
+`POST /comandos/audio` recebe um arquivo de áudio (multipart, campo `audio`), transcreve com `faster-whisper` local, interpreta e executa. Devolve `{"transcricao": "...", "resultado": {...}}`. Variáveis em `.env.example`: `WHISPER_MODEL` (tamanho do modelo), `WHISPER_COMPUTE`, `WHISPER_PROMPT` (palavras do cardápio) e `MAX_AUDIO_BYTES`.
+
+```sh
+curl -X POST http://127.0.0.1:8000/comandos/audio -F 'audio=@pedido.ogg'
+```
+
+Testes: `python -m unittest tests.test_execucao tests.test_audio`.

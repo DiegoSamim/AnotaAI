@@ -7,12 +7,13 @@ import httpx
 from pathlib import Path
 
 from dotenv import load_dotenv
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, File, HTTPException, UploadFile
 from google import genai
 from google.genai import errors, types
 from pydantic import ValidationError
 
-from schemas import Entrada, Execucao, Executado, Interpretacao, Resposta
+from schemas import ComandoAudio, Entrada, Execucao, Executado, Interpretacao, Resposta
+from transcricao import AudioInvalido, transcrever
 
 load_dotenv(Path(__file__).with_name(".env"))
 PROMPT = Path(__file__).with_name("prompt.txt").read_text(encoding="utf-8")
@@ -64,6 +65,30 @@ async def executar(entrada: Entrada):
     if interpretacao.status == "precisa_esclarecimento":
         return interpretacao
     return await enviar_ao_n8n(interpretacao)
+
+
+@app.post("/comandos/audio", response_model=ComandoAudio)
+async def comando_por_audio(audio: UploadFile = File(...)):
+    limite = int(os.getenv("MAX_AUDIO_BYTES", 10 * 1024 * 1024))
+    conteudo = await audio.read(limite + 1)
+    if len(conteudo) > limite:
+        raise HTTPException(status_code=413, detail="O áudio é grande demais. Envie um áudio mais curto.")
+    if not conteudo:
+        raise HTTPException(status_code=422, detail="O áudio está vazio. Grave e envie novamente.")
+
+    try:
+        texto = await transcrever(conteudo)
+    except AudioInvalido:
+        raise HTTPException(status_code=415, detail="Não foi possível ler esse áudio. Envie MP3, M4A, WAV ou OGG.")
+    except Exception as exc:
+        logger.warning("Falha na transcrição: %s", type(exc).__name__)
+        raise HTTPException(status_code=502, detail="O serviço de transcrição está indisponível.")
+    if not texto:
+        raise HTTPException(status_code=422, detail="Não identifiquei fala no áudio. Tente novamente.")
+    if len(texto) > 3000:
+        raise HTTPException(status_code=422, detail="O áudio é longo demais. Envie um áudio mais curto.")
+
+    return ComandoAudio(transcricao=texto, resultado=await executar(Entrada(transcricao=texto)))
 
 
 @app.post("/comandos/executar", response_model=Executado)

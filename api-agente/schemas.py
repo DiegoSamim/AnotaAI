@@ -62,3 +62,8 @@ class Executado(Interpretacao):
     status: Literal["executado"]
     comando_id: str
     referencia: str | None
+
+
+class ComandoAudio(BaseModel):
+    transcricao: str
+    resultado: Resposta | Executado
