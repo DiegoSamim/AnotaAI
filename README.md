@@ -42,12 +42,12 @@ Perguntas que o projeto precisa responder:
 
 ## 3. Solução proposta
 
-1. A atendente clica no botão **Gravar áudio** e fala.
-2. O áudio é **transcrito no próprio navegador** (Whisper). O áudio nunca sai do computador. Só o texto segue adiante.
+1. A atendente fala por um de dois caminhos: o botão **Gravar áudio** na tela ou uma **nota de voz no Telegram**.
+2. O áudio é **transcrito com Whisper**, sempre em máquina própria: no navegador (tela) ou na API (Telegram). O áudio nunca é enviado a serviços de terceiros. Só o texto segue para a IA.
 3. A API envia o texto ao **Gemini** com um prompt estruturado ([`api-agente/prompt.txt`](api-agente/prompt.txt)). A IA responde em **JSON** com a ação e os itens.
 4. A API **valida** o JSON (Pydantic). Se for inválido, devolve erro. A IA nunca grava nada sozinha.
 5. Se for pedido ou reposição, a API aciona o **n8n**. Ele escolhe o ramo, grava ou envia o e-mail e confirma.
-6. A tela mostra o resultado e uma **linha do tempo real** com as etapas **Transcrição → Agente → Automação**. Cada ponto só fica verde quando aquela etapa terminou de verdade.
+6. O resultado volta pelo mesmo canal: a tela mostra uma **linha do tempo real** com as etapas **Transcrição → Agente → Automação**. Cada ponto só fica verde quando aquela etapa terminou de verdade. No Telegram, o bot responde com os itens, a referência do pedido e o texto que ouviu (ou a pergunta de esclarecimento).
 
 Cada fala é classificada em uma de três categorias, e a partir dela o sistema encaminha a informação:
 
@@ -85,7 +85,8 @@ Papel da IA: **interpretar** (classificar e extrair dados). Papel da automação
 | Camada | Tecnologia |
 | --- | --- |
 | Interface | React 19, Vite |
-| Voz para texto | Whisper Small (ONNX) rodando no navegador com Transformers.js |
+| Voz para texto | Whisper Small no navegador (Transformers.js) e na API (`faster-whisper`, para o Telegram) |
+| Canal de áudio | Telegram Bot API, consultada pelo n8n |
 | API | Python 3.12, FastAPI, Pydantic, httpx |
 | IA | Google Gemini (`gemini-3.5-flash-lite`), saída em JSON com schema |
 | Automação | n8n 2.49 (Webhook, Switch, Data Table, Send Email, Respond to Webhook) |
@@ -96,12 +97,15 @@ Papel da IA: **interpretar** (classificar e extrair dados). Papel da automação
 
 ```mermaid
 flowchart TD
-    A["Atendente grava o áudio"] --> B["Whisper transcreve no navegador"]
+    A["Atendente grava o áudio na tela"] --> B["Whisper transcreve no navegador"]
+    T["Atendente envia nota de voz no Telegram"] --> T2["n8n baixa o áudio e chama<br/>POST /comandos/audio"]
+    T2 --> T3["API transcreve com Whisper local"]
     B --> C["POST /comandos/interpretar<br/>(FastAPI recebe o texto)"]
+    T3 --> C
     C --> D["Gemini interpreta e retorna JSON"]
     D --> E["FastAPI valida a resposta (Pydantic)"]
     E -->|"Pedido ou reposição"| F["POST /comandos/executar<br/>Webhook e Switch do n8n"]
-    E -->|"Dados insuficientes"| G["Tela mostra a pergunta<br/>(nada é executado)"]
+    E -->|"Dados insuficientes"| G["Tela ou bot mostra a pergunta<br/>(nada é executado)"]
     F -->|"Pedido"| H["Data Table grava o pedido"]
     F -->|"Reposição"| I["Send Email envia a lista"]
     F -->|"Ação desconhecida"| K["Responde erro 400"]
@@ -140,12 +144,14 @@ Saída da IA (e entrada do `/comandos/executar`):
 | `POST /comandos/interpretar` | Só interpreta o texto (Gemini + validação). |
 | `POST /comandos/executar` | Envia uma interpretação válida ao n8n. Rejeita `pedir_esclarecimento` com 422. |
 | `POST /comandos` | Faz as duas etapas de uma vez (útil para testar com `curl`). |
+| `POST /comandos/audio` | Recebe um arquivo de áudio (campo `audio`), transcreve, interpreta e executa. Devolve `{transcricao, resultado}`. Erros: 413 (grande demais), 415 (formato ilegível), 422 (vazio ou sem fala). |
 | `GET /docs` | Documentação interativa (Swagger). |
 
 ### Erros e segurança do fluxo
 
 - Falha do Gemini: 429 (limite), 502 (indisponível ou resposta inválida) ou 504 (tempo esgotado).
 - Falha do n8n depois do envio: a tela mostra "Não foi possível confirmar a execução" com o `comando_id` e **não oferece repetir**, porque a ação pode ter acontecido. A pessoa confere no n8n antes de gravar de novo.
+- O bot do Telegram só atende chats listados em `TELEGRAM_CHAT_IDS`. Qualquer outro recebe um aviso com o próprio `chat_id`, e nada é processado.
 - Nenhuma chave no repositório. A chave do Gemini vem de variável de ambiente (`.env`, ignorado pelo git; só o `.env.example` é versionado).
 
 ### Estrutura do repositório
@@ -155,7 +161,8 @@ AnotaAI/
 ├── api-agente/        API FastAPI, prompt, schemas, testes e Dockerfile
 ├── frontend/          Interface React, Whisper no navegador, Dockerfile e nginx
 ├── n8n/
-│   ├── anotaai.json   Workflow exportado do n8n
+│   ├── anotaai.json   Workflow de pedido e reposição
+│   ├── telegram.json  Workflow que recebe os áudios do Telegram
 │   └── setup/         Credencial local e preparo automático da tabela (Docker)
 ├── docker/            Script que configura o n8n na primeira execução
 ├── docs/imagesN8N/    Prints do fluxo
@@ -176,7 +183,7 @@ cp .env.example .env        # abra o .env e preencha GEMINI_API_KEY
 docker compose up --build
 ```
 
-A primeira vez demora alguns minutos, porque o build baixa o modelo Whisper (cerca de 250 MB). Depois, o n8n se configura sozinho: cria a conta local, a credencial de e-mail, a tabela `pedidos` e publica o fluxo. Aguarde a mensagem `[anotaai] Tabela pedidos pronta.` nos logs.
+A primeira vez demora alguns minutos, porque o build baixa os modelos Whisper (cerca de 250 MB para a tela e 500 MB para a API; a imagem da API fica com uns 1,8 GB). Depois, o n8n se configura sozinho: cria a conta local, a credencial de e-mail, a tabela `pedidos` e publica o fluxo. Aguarde a mensagem `[anotaai] Tabela pedidos pronta.` nos logs.
 
 | Serviço | Endereço |
 | --- | --- |
@@ -201,6 +208,16 @@ docker compose down        # para tudo, mantém os dados do n8n
 docker compose down -v     # para tudo e apaga os dados (recomeça do zero)
 ```
 
+### Receber áudios pelo Telegram (opcional)
+
+1. No Telegram, abra o **@BotFather**, envie `/newbot` e siga as perguntas. Ele devolve um **token**.
+2. No `.env` da raiz, preencha `TELEGRAM_BOT_TOKEN=<token>`. O token é uma senha: não o publique.
+3. Rode `docker compose up --build` e mande qualquer mensagem ao seu bot. Ele responde com o seu `chat_id`, porque ainda não há chats liberados.
+4. Coloque esse número em `TELEGRAM_CHAT_IDS` (vários, separados por vírgula) e rode `docker compose up -d` de novo.
+5. Mande uma **nota de voz**: "Dois x-búrgueres duplos e uma Coca-Cola". Em até cerca de 45 s o bot responde com o pedido registrado.
+
+O n8n consulta o Telegram a cada 45 segundos (consulta longa, `getUpdates`). Isso evita precisar de uma URL pública com HTTPS, então funciona em qualquer máquina. O custo é um atraso de até 45 s na resposta.
+
 Se uma porta estiver ocupada, defina `FRONTEND_PORT`, `N8N_PORT`, `MAILPIT_PORT` ou `API_PORT` no `.env`.
 
 ### Opção B: desenvolvimento local
@@ -223,7 +240,9 @@ cd frontend
 npm ci && npm run prepare:model && npm run dev
 ```
 
-Testes da API: `cd api-agente && python -m unittest tests.test_execucao`.
+O endpoint de áudio baixa o modelo Whisper na primeira transcrição. Para escolher o tamanho, use `WHISPER_MODEL` (`tiny`, `base`, `small`, `medium`) no `api-agente/.env`. Modelos menores são mais rápidos e menos precisos. `WHISPER_PROMPT` lista as palavras do cardápio para melhorar o reconhecimento (por exemplo, "x-búrguer").
+
+Testes da API: `cd api-agente && python -m unittest tests.test_execucao tests.test_audio`.
 
 Guias detalhados: [API](api-agente/README.md), [interface](frontend/README.md) e [n8n](n8n/README.md) (inclui como importar o fluxo manualmente).
 
@@ -286,22 +305,26 @@ Webhook → Escolher ação → (Salvar pedido → Confirmar pedido) ou (Enviar 
 - [x] Tratamento de esclarecimento, erros do Gemini e execução não confirmada.
 - [x] Interface minimalista com a atendente, botão de gravar no balão e linha do tempo ligada ao fluxo real.
 - [x] Docker Compose com interface, API, n8n e Mailpit. O n8n se configura sozinho.
-- [x] Testes automatizados da API (6 testes).
+- [x] Entrada por **nota de voz no Telegram**: o n8n baixa o áudio, a API transcreve com Whisper local e o bot responde com o resultado.
+- [x] Testes automatizados da API (13 testes).
 
-Verificado em ambiente Docker limpo: pedido, reposição (e-mail recebido no Mailpit), ação desconhecida (400) e esclarecimento rejeitado na execução (422).
+Verificado em ambiente Docker limpo: pedido, reposição (e-mail recebido no Mailpit), ação desconhecida (400) e esclarecimento rejeitado na execução (422). O caminho do Telegram foi testado com uma nota de voz real e devolveu "Pedido registrado" com os itens corretos. Reposição e esclarecimento pelo Telegram foram testados apenas com áudio sintético na API, não pelo bot.
 
 ### Limitações conhecidas
 
 - O webhook do n8n não tem autenticação (uso local). Antes de expor na internet, usar *Header Auth*.
 - Cada fala pede uma única ação, e o destinatário da reposição é fixo no fluxo.
 - Os pedidos ficam na Data Table do n8n, que serve para demonstração e não para relatórios.
+- O Telegram é consultado a cada 45 s, então a resposta pode demorar até esse tempo. Com um túnel HTTPS, o Telegram Trigger do n8n entregaria na hora.
+- O workflow do Telegram lê o token do ambiente do n8n (`N8N_BLOCK_ENV_ACCESS_IN_NODE=false`). Em um servidor compartilhado, use uma credencial do n8n.
+- A transcrição na API usa CPU (2 a 4 s por áudio curto) e exige cerca de 1 GB de memória.
 - O Whisper no navegador exige Chrome ou Edge atuais e `localhost` ou HTTPS.
 
 ### Próximos passos
 
-1. **Receber o áudio por WhatsApp ou Telegram.** A atendente manda um áudio pelo celular. Um fluxo no n8n (Telegram Trigger ou WhatsApp Cloud API) baixa o arquivo, transcreve e chama a mesma API. A transcrição passa a rodar no servidor, e o contrato de dados não muda.
+1. **Receber o áudio também pelo WhatsApp.** O Telegram já funciona. O WhatsApp (Cloud API da Meta) usaria o mesmo endpoint `/comandos/audio`, trocando só o gatilho no n8n.
 2. **Usar o histórico de pedidos para ajudar o agente.** Enviar ao prompt os itens mais pedidos do estabelecimento (ex.: "X-tudo", "Coca lata"), para o modelo acertar nomes e variações. Isso resolve "o pedido de sempre" com confirmação.
 3. **Substituir a IA quando ela não for necessária.** Um catálogo de produtos com apelidos resolve falas simples por busca direta, sem chamar o Gemini, o que reduz custo e tempo. A IA fica para os casos ambíguos, e também vira plano B quando o Gemini estiver indisponível ou no limite.
 4. **Guardar o resultado em um lugar adequado.** Trocar a Data Table por um banco próprio (PostgreSQL) ou, para começar, por uma planilha do Google Sheets (nó nativo do n8n). Assim há histórico, filtros e relatórios.
-5. **Enviar a lista de reposição para o celular** do responsável, por WhatsApp ou Telegram, além do e-mail.
+5. **Enviar a lista de reposição para o celular do responsável** pelo bot, além do e-mail. Hoje o bot só responde a quem enviou o áudio.
 6. **Mais ações e mais comércios.** Avisar a cozinha, registrar perdas, e permitir catálogos e destinatários por estabelecimento.

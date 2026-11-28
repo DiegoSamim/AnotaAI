@@ -4,6 +4,8 @@ O n8n recebe os comandos da API e escolhe a ação. Pedidos vão para uma tabela
 
 > **Usando `docker compose up --build` na raiz?** Então nada abaixo é necessário. O n8n cria a conta local (`admin@anotaai.local` / `Anotaai123`), a credencial SMTP, a tabela `pedidos` e publica o fluxo sozinho, usando os arquivos de [`setup/`](setup/) e o script [`docker/n8n-entrypoint.sh`](../docker/n8n-entrypoint.sh). Este guia serve para configurar à mão ou entender cada passo.
 
+O fluxo [`telegram.json`](telegram.json) recebe notas de voz pelo Telegram e chama a API em `/comandos/audio`. Ele só é importado se `TELEGRAM_BOT_TOKEN` estiver definido. Veja o passo a passo no [README principal](../README.md#receber-áudios-pelo-telegram-opcional).
+
 ## 1. Iniciar os serviços
 
 Na raiz do projeto, execute:
