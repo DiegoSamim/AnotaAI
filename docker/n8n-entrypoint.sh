@@ -4,6 +4,7 @@
 set -eu
 
 MARCA=/home/node/.n8n/.anotaai-configurado
+MARCA_TELEGRAM=/home/node/.n8n/.anotaai-telegram
 URL=http://127.0.0.1:5678
 EMAIL="${ANOTAAI_N8N_EMAIL:-admin@anotaai.local}"
 SENHA="${ANOTAAI_N8N_SENHA:-Anotaai123}"
@@ -47,6 +48,15 @@ if [ ! -f "$MARCA" ]; then
   touch "$MARCA"
   trap - EXIT
   echo "[anotaai] Configuração concluída."
+fi
+
+# Entrada pelo Telegram: só entra em ação se houver token. Vale também para
+# instâncias criadas antes desta função existir.
+if [ -n "${TELEGRAM_BOT_TOKEN:-}" ] && [ ! -f "$MARCA_TELEGRAM" ] && [ -f "$MARCA" ]; then
+  echo "[anotaai] Importando o workflow do Telegram..."
+  n8n import:workflow --input=/workflow/telegram.json
+  n8n publish:workflow --id=anotaai-telegram
+  touch "$MARCA_TELEGRAM"
 fi
 
 # Cria a tabela "pedidos" (sem erro se ela já existir) assim que o n8n responder.

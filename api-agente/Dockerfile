@@ -6,7 +6,13 @@ WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
-COPY main.py schemas.py prompt.txt ./
+# Embute o modelo Whisper (cerca de 500 MB) para a primeira transcrição não precisar baixar nada.
+ARG WHISPER_SIZE=small
+ENV WHISPER_MODEL=/models/${WHISPER_SIZE}
+COPY baixar_modelo.py .
+RUN python baixar_modelo.py ${WHISPER_SIZE} ${WHISPER_MODEL}
+
+COPY main.py schemas.py transcricao.py prompt.txt ./
 
 RUN useradd --system --no-create-home app
 USER app
