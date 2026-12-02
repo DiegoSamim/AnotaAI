@@ -1,4 +1,6 @@
+import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
 from fastapi.testclient import TestClient
@@ -10,6 +12,12 @@ from transcricao import AudioInvalido
 
 class AudioTests(unittest.TestCase):
     def setUp(self):
+        # O .env local pode desligar o agente; os testes não dependem disso.
+        pasta = tempfile.TemporaryDirectory()
+        self.addCleanup(pasta.cleanup)
+        env = patch.dict("os.environ", {"AGENTE_ATIVO": "true", "DB_PATH": str(Path(pasta.name) / "teste.db")})
+        env.start()
+        self.addCleanup(env.stop)
         self.cliente = TestClient(app)
         self.pedido = Executado(
             status="executado",
@@ -42,6 +50,15 @@ class AudioTests(unittest.TestCase):
             corpo = self.enviar().json()
         self.assertEqual(corpo["resultado"]["status"], "precisa_esclarecimento")
         self.assertEqual(corpo["resultado"]["pergunta"], "Quais itens?")
+
+    def test_agente_desativado_devolve_so_a_transcricao(self):
+        with patch.dict("os.environ", {"AGENTE_ATIVO": "false"}), \
+             patch("main.transcrever", new=AsyncMock(return_value="um x duplo")), \
+             patch("main.executar", new=AsyncMock()) as executar:
+            resposta = self.enviar()
+        self.assertEqual(resposta.status_code, 200)
+        self.assertEqual(resposta.json(), {"transcricao": "um x duplo", "resultado": None})
+        executar.assert_not_awaited()
 
     def test_audio_vazio_retorna_422_sem_transcrever(self):
         with patch("main.transcrever", new=AsyncMock()) as transcrever:

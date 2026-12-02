@@ -12,10 +12,13 @@ ENV WHISPER_MODEL=/models/${WHISPER_SIZE}
 COPY baixar_modelo.py .
 RUN python baixar_modelo.py ${WHISPER_SIZE} ${WHISPER_MODEL}
 
-COPY main.py schemas.py transcricao.py prompt.txt ./
+COPY main.py rotas.py schemas.py catalogo.py pedidos.py db.py seed.py schema.sql transcricao.py prompt.txt ./
 
-RUN useradd --system --no-create-home app
+# Banco SQLite em /data. Monte um volume nesse caminho para os pedidos sobreviverem ao container.
+ENV DB_PATH=/data/anotaai.db
+RUN useradd --system --no-create-home app && mkdir /data && chown app /data
 USER app
+VOLUME /data
 
 EXPOSE 8000
 CMD ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8000"]

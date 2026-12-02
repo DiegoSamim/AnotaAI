@@ -1,2 +1,7 @@
 /.vite/
 .env
+
+# Banco local da API
+*.db
+*.db-shm
+*.db-wal

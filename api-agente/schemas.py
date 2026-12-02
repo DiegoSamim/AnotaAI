@@ -11,6 +11,8 @@ class Item(BaseModel):
     quantidade: float | None
     unidade: str | None
     variacao: str | None
+    # Produto do catálogo. A API preenche ou confere; o agente só aponta um id da lista que recebeu.
+    id_produto: int | None = None
 
     @field_validator("quantidade", mode="before")
     @classmethod
@@ -27,14 +29,22 @@ class Item(BaseModel):
             raise ValueError("Unidade e variação devem ter texto ou ser nulas.")
         return self
 
+FormaPagamento = Literal["dinheiro", "pix", "debito", "credito"]
+
+
 class Interpretacao(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     acao: Literal["registrar_pedido", "enviar_reposicao", "pedir_esclarecimento"]
     itens: list[Item]
     pergunta: str | None
+    # Só em pedido, e só quando dito no áudio. Sem menção: forma nula e pagamento pendente.
+    forma_pagamento: FormaPagamento | None = None
+    pago: bool = False
 
     @model_validator(mode="after")
     def validar_acao(self):
+        if self.acao != "registrar_pedido":
+            self.forma_pagamento, self.pago = None, False
         if self.acao == "pedir_esclarecimento":
             if self.itens or not self.pergunta:
                 raise ValueError("Esclarecimento exige pergunta e lista vazia.")
@@ -47,6 +57,9 @@ class Interpretacao(BaseModel):
         return self
 
 class Execucao(Interpretacao):
+    # Texto ouvido, guardado junto do pedido para auditoria.
+    transcricao: str | None = Field(default=None, max_length=3000)
+
     @model_validator(mode="after")
     def validar_executavel(self):
         if self.acao == "pedir_esclarecimento":
@@ -58,12 +71,25 @@ class Resposta(Interpretacao):
     status: Literal["interpretado", "precisa_esclarecimento"]
 
 
+class LinhaPedido(BaseModel):
+    id_produto: int
+    nome: str
+    quantidade: int
+    valor_unitario_centavos: int
+    valor_total_centavos: int
+
+
 class Executado(Interpretacao):
     status: Literal["executado"]
     comando_id: str
     referencia: str | None
+    # Preenchidos só em pedido, a partir do banco.
+    status_pagamento: Literal["pendente", "pago", "cancelado"] | None = None
+    total_centavos: int | None = None
+    linhas: list[LinhaPedido] = []
 
 
 class ComandoAudio(BaseModel):
     transcricao: str
-    resultado: Resposta | Executado
+    # None quando o agente está desativado (AGENTE_ATIVO=false), só com a transcrição.
+    resultado: Resposta | Executado | None = None

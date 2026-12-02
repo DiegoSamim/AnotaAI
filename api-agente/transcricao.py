@@ -3,7 +3,7 @@ import io
 import os
 import threading
 
-# Vocabulário do comércio: ajuda o Whisper a acertar termos como "x-búrguer".
+# Vocabulário usado quando o catálogo não está disponível. Ajuda o Whisper a acertar termos como "x-búrguer".
 PROMPT_PADRAO = "Pedido de lanchonete: x-búrguer, x-tudo, x-salada, Coca-Cola, tapioca, pão, leite, tomate."
 
 _modelo = None
@@ -29,18 +29,21 @@ def _carregar_modelo():
     return _modelo
 
 
-def _transcrever(audio: bytes) -> str:
+def _transcrever(audio: bytes, vocabulario: str | None) -> str:
     modelo = _carregar_modelo()
     try:
         segmentos, _ = modelo.transcribe(
             io.BytesIO(audio), language="pt", vad_filter=True, beam_size=3,
-            initial_prompt=os.getenv("WHISPER_PROMPT", PROMPT_PADRAO) or None,
+            initial_prompt=os.getenv("WHISPER_PROMPT") or vocabulario or PROMPT_PADRAO,
         )
         return " ".join(segmento.text.strip() for segmento in segmentos).strip()
     except Exception as exc:
         raise AudioInvalido(type(exc).__name__) from exc
 
 
-async def transcrever(audio: bytes) -> str:
-    """Transcreve um áudio em português. Devolve texto vazio quando não há fala."""
-    return await asyncio.to_thread(_transcrever, audio)
+async def transcrever(audio: bytes, vocabulario: str | None = None) -> str:
+    """Transcreve um áudio em português. Devolve texto vazio quando não há fala.
+
+    O prompt do Whisper é WHISPER_PROMPT, se definido; senão o vocabulário recebido (nomes do catálogo).
+    """
+    return await asyncio.to_thread(_transcrever, audio, vocabulario)
