@@ -46,18 +46,18 @@ Perguntas que o projeto precisa responder:
 2. O áudio é **transcrito com Whisper**, sempre em máquina própria: no navegador (tela) ou na API (Telegram). O áudio nunca é enviado a serviços de terceiros. Só o texto segue para a IA.
 3. A API envia o texto ao **Gemini** com um prompt estruturado ([`api-agente/prompt.txt`](api-agente/prompt.txt)). A IA responde em **JSON** com a ação e os itens.
 4. A API **valida** o JSON (Pydantic). Se for inválido, devolve erro. A IA nunca grava nada sozinha.
-5. Se for pedido ou reposição, a API aciona o **n8n**. Ele escolhe o ramo, grava ou envia o e-mail e confirma.
-6. O resultado volta pelo mesmo canal: a tela mostra uma **linha do tempo real** com as etapas **Transcrição → Agente → Automação**. Cada ponto só fica verde quando aquela etapa terminou de verdade. No Telegram, o bot responde com os itens, a referência do pedido e o texto que ouviu (ou a pergunta de esclarecimento).
+5. Se for **pedido**, a API confere cada item no **catálogo** (SQLite), calcula o total com os preços cadastrados e grava no banco. Se for **reposição**, a API aciona o **n8n**, que envia o e-mail.
+6. O resultado volta pelo mesmo canal: a tela mostra uma **linha do tempo real** com as etapas **Transcrição → Agente → Automação**. Cada ponto só fica verde quando aquela etapa terminou de verdade. No Telegram, o bot responde com os itens, o total, a referência do pedido e o texto que ouviu (ou a pergunta de esclarecimento).
 
 Cada fala é classificada em uma de três categorias, e a partir dela o sistema encaminha a informação:
 
 | Categoria (`acao`) | Significado | O que a automação faz |
 | --- | --- | --- |
-| `registrar_pedido` | A fala descreve um pedido de cliente. | Grava o pedido em uma tabela. |
+| `registrar_pedido` | A fala descreve um pedido de cliente. | A API confere os itens no catálogo e grava o pedido com preço e total no banco SQLite. |
 | `enviar_reposicao` | A fala informa itens em falta ou a comprar. | Envia a lista de compras por e-mail. |
 | `pedir_esclarecimento` | A fala é ambígua, mistura as duas coisas ou falta informação. | Nada é executado. A tela faz uma pergunta. |
 
-Além de classificar, a IA **extrai dados estruturados**: nome, quantidade, unidade e variação de cada item.
+Além de classificar, a IA **extrai dados estruturados**: o produto do catálogo (`id_produto`), a quantidade e, se a pessoa falar, a forma de pagamento. **Quem calcula o valor é a API**, a partir do preço cadastrado. A IA nunca faz conta.
 
 ### Exemplos
 
@@ -88,8 +88,9 @@ Papel da IA: **interpretar** (classificar e extrair dados). Papel da automação
 | Voz para texto | Whisper Small no navegador (Transformers.js) e na API (`faster-whisper`, para o Telegram) |
 | Canal de áudio | Telegram Bot API, consultada pelo n8n |
 | API | Python 3.12, FastAPI, Pydantic, httpx |
+| Banco de dados | SQLite (catálogo e pedidos), em volume Docker |
 | IA | Google Gemini (`gemini-3.5-flash-lite`), saída em JSON com schema |
-| Automação | n8n 2.49 (Webhook, Switch, Data Table, Send Email, Respond to Webhook) |
+| Automação | n8n 2.49 (Webhook, Switch, Send Email, Respond to Webhook; Telegram por polling) |
 | E-mail de teste | Mailpit (caixa local, nada sai para a internet) |
 | Execução | Docker e Docker Compose, nginx |
 
@@ -104,13 +105,14 @@ flowchart TD
     T3 --> C
     C --> D["Gemini interpreta e retorna JSON"]
     D --> E["FastAPI valida a resposta (Pydantic)"]
-    E -->|"Pedido ou reposição"| F["POST /comandos/executar<br/>Webhook e Switch do n8n"]
-    E -->|"Dados insuficientes"| G["Tela ou bot mostra a pergunta<br/>(nada é executado)"]
-    F -->|"Pedido"| H["Data Table grava o pedido"]
-    F -->|"Reposição"| I["Send Email envia a lista"]
-    F -->|"Ação desconhecida"| K["Responde erro 400"]
-    H --> J["n8n confirma e a API devolve o resultado"]
+    D -.->|"catálogo vai no prompt"| CAT[("SQLite<br/>catálogo e pedidos")]
+    E --> V["API confere os itens no catálogo<br/>(item desconhecido vira esclarecimento)"]
+    V -->|"Pedido"| H["POST /comandos/executar<br/>API grava no SQLite com preço e total"]
+    V -->|"Reposição"| I["API chama o n8n<br/>Send Email envia a lista"]
+    V -->|"Dados insuficientes"| G["Tela ou bot mostra a pergunta<br/>(nada é executado)"]
+    H --> J["API devolve o resultado"]
     I --> J
+    H -.-> CAT
 ```
 
 ### Passo a passo
@@ -118,9 +120,9 @@ flowchart TD
 1. **Recebimento.** A tela envia `{"transcricao": "..."}` para `POST /comandos/interpretar`.
 2. **IA.** A API chama o Gemini com o prompt e o schema JSON, com `temperature=0` e limite de 30 s. A resposta tem sempre `acao`, `itens` e `pergunta`.
 3. **Validação.** Pydantic confere as regras de negócio. Por exemplo: em pedido a quantidade é obrigatória e inteira, e em esclarecimento a lista de itens é vazia e a pergunta é obrigatória.
-4. **Execução.** Para pedido ou reposição, a tela chama `POST /comandos/executar`. A API gera um `comando_id`, chama o webhook do n8n e só considera sucesso se a confirmação voltar idêntica (`status`, `acao` e `comando_id`).
-5. **Automação.** No n8n, o **Switch** escolhe o ramo. O pedido é gravado na Data Table `pedidos` (upsert pelo `comando_id`, então não duplica). A reposição vira um e-mail "Lista de reposição".
-6. **Resposta.** O n8n confirma e a tela mostra os itens, a referência do pedido e a etapa concluída.
+4. **Catálogo.** A lista de produtos (id, nome, apelidos) vai junto do prompt, para a IA reconhecer "x tudo" ou "coca" como o produto oficial. Depois da resposta, a API **confere cada item no banco**: produto inexistente, inativo ou insumo vira um pedido de esclarecimento ("Não encontrei no cardápio: 'pizza'…"). Se o `id_produto` da IA e o nome falado apontarem produtos diferentes, a API também pergunta, em vez de escolher.
+5. **Execução.** Para pedido ou reposição, a tela chama `POST /comandos/executar`. **Pedido:** a API grava uma linha por produto no SQLite, com o preço do momento, e devolve o total. **Reposição:** a API gera um `comando_id`, chama o webhook do n8n e só considera sucesso se a confirmação voltar idêntica (`status`, `acao` e `comando_id`).
+6. **Resposta.** A tela e o bot mostram os itens, o total, a situação do pagamento e a referência do pedido.
 
 ### Contrato de dados
 
@@ -133,24 +135,77 @@ Saída da IA (e entrada do `/comandos/executar`):
     {"nome": "X-búrguer", "quantidade": 2, "unidade": "unidade", "variacao": "duplo"},
     {"nome": "Coca-Cola", "quantidade": 1, "unidade": "unidade", "variacao": null}
   ],
-  "pergunta": null
+  "pergunta": null,
+  "forma_pagamento": null,
+  "pago": false
 }
 ```
+
+Cada item também leva o `id_produto` do catálogo, que a API preenche ou confere. `forma_pagamento` (`dinheiro`, `pix`, `debito`, `credito`) e `pago` só valem em pedido e só são preenchidos se a pessoa falar ("pago no pix"). Sem menção, o pedido fica com pagamento **pendente**.
+
+### Banco de dados (SQLite)
+
+O arquivo fica em `DB_PATH` (no Docker, o volume `api_data`, que sobrevive a `docker compose down`). Na primeira execução a API cria as tabelas e um cardápio de exemplo ([`api-agente/seed.py`](api-agente/seed.py)). Valores em **centavos inteiros**.
+
+```mermaid
+erDiagram
+    categorias ||--o{ produtos : agrupa
+    produtos ||--o{ produto_apelidos : "tem"
+    produtos ||--o{ pedidos : "vendido em"
+    categorias { int id_categoria PK
+        text nome
+        text descricao }
+    produtos { int id_produto PK
+        text nome
+        text descricao
+        int valor_centavos
+        int id_categoria FK
+        text unidade
+        int vendavel
+        int ativo }
+    produto_apelidos { int id_apelido PK
+        int id_produto FK
+        text apelido }
+    pedidos { int id PK
+        text id_pedido
+        int id_produto FK
+        int quantidade
+        int valor_unitario_centavos
+        int valor_total_centavos
+        text data_hora
+        text forma_pagamento
+        text status_pagamento
+        text transcricao }
+```
+
+- **Uma linha por produto** em `pedidos`; `id_pedido` agrupa as linhas de um mesmo pedido. O total do pedido é a soma (view `pedidos_resumo`).
+- **Preço congelado:** `valor_unitario_centavos` guarda o preço da hora da venda. Mudar o cardápio depois não altera pedidos antigos.
+- **Apelidos** ajudam a transcrição e a IA ("x tudo", "coca", "refri").
+- **`vendavel = 0`** marca insumos (pão, tomate): entram em reposição, mas não em pedido de cliente.
+- O vocabulário que orienta o Whisper (`initial_prompt`) também vem dos nomes do catálogo.
+- `transcricao` guarda o que foi ouvido, para auditoria.
 
 ### Endpoints da API
 
 | Método e rota | Função |
 | --- | --- |
 | `POST /comandos/interpretar` | Só interpreta o texto (Gemini + validação). |
-| `POST /comandos/executar` | Envia uma interpretação válida ao n8n. Rejeita `pedir_esclarecimento` com 422. |
+| `POST /comandos/executar` | Executa uma interpretação válida: pedido é gravado no SQLite (422 se o item não estiver no cardápio); reposição vai ao n8n. Rejeita `pedir_esclarecimento` com 422. |
 | `POST /comandos` | Faz as duas etapas de uma vez (útil para testar com `curl`). |
 | `POST /comandos/audio` | Recebe um arquivo de áudio (campo `audio`), transcreve, interpreta e executa. Devolve `{transcricao, resultado}`. Erros: 413 (grande demais), 415 (formato ilegível), 422 (vazio ou sem fala). |
+| `GET /catalogo/categorias`, `POST /catalogo/categorias` | Lista e cria categorias. |
+| `GET /catalogo/produtos?categoria=&q=&inativos=` | Lista produtos com apelidos. |
+| `POST /catalogo/produtos`, `PATCH /catalogo/produtos/{id}` | Cria e altera produto (preço, apelidos, `ativo`). Sem autenticação nesta fase. |
+| `GET /pedidos?de=&ate=&status=` | Resumo dos pedidos (total, itens, pagamento). |
+| `GET /pedidos/{id_pedido}` | Itens e valores de um pedido. |
+| `PATCH /pedidos/{id_pedido}/pagamento` | Marca forma e status do pagamento (`pendente`, `pago`, `cancelado`). |
 | `GET /docs` | Documentação interativa (Swagger). |
 
 ### Erros e segurança do fluxo
 
 - Falha do Gemini: 429 (limite), 502 (indisponível ou resposta inválida) ou 504 (tempo esgotado).
-- Falha do n8n depois do envio: a tela mostra "Não foi possível confirmar a execução" com o `comando_id` e **não oferece repetir**, porque a ação pode ter acontecido. A pessoa confere no n8n antes de gravar de novo.
+- Falha ao gravar o pedido no banco: 500, e nada é registrado (a gravação é uma transação única).
+- Falha do n8n depois do envio (reposição): a tela mostra "Não foi possível confirmar a execução" com o `comando_id` e **não oferece repetir**, porque a ação pode ter acontecido. A pessoa confere no n8n antes de gravar de novo.
 - O bot do Telegram só atende chats listados em `TELEGRAM_CHAT_IDS`. Qualquer outro recebe um aviso com o próprio `chat_id`, e nada é processado.
 - Nenhuma chave no repositório. A chave do Gemini vem de variável de ambiente (`.env`, ignorado pelo git; só o `.env.example` é versionado).
 
@@ -158,12 +213,12 @@ Saída da IA (e entrada do `/comandos/executar`):
 
 ```text
 AnotaAI/
-├── api-agente/        API FastAPI, prompt, schemas, testes e Dockerfile
+├── api-agente/        API FastAPI, catálogo e pedidos (SQLite), prompt, testes e Dockerfile
 ├── frontend/          Interface React, Whisper no navegador, Dockerfile e nginx
 ├── n8n/
-│   ├── anotaai.json   Workflow de pedido e reposição
+│   ├── anotaai.json   Workflow da reposição por e-mail
 │   ├── telegram.json  Workflow que recebe os áudios do Telegram
-│   └── setup/         Credencial local e preparo automático da tabela (Docker)
+│   └── setup/         Credencial local (Docker)
 ├── docker/            Script que configura o n8n na primeira execução
 ├── docs/imagesN8N/    Prints do fluxo
 ├── compose.yml        Sobe tudo com um comando
@@ -183,12 +238,12 @@ cp .env.example .env        # abra o .env e preencha GEMINI_API_KEY
 docker compose up --build
 ```
 
-A primeira vez demora alguns minutos, porque o build baixa os modelos Whisper (cerca de 250 MB para a tela e 500 MB para a API; a imagem da API fica com uns 1,8 GB). Depois, o n8n se configura sozinho: cria a conta local, a credencial de e-mail, a tabela `pedidos` e publica o fluxo. Aguarde a mensagem `[anotaai] Tabela pedidos pronta.` nos logs.
+A primeira vez demora alguns minutos, porque o build baixa os modelos Whisper (cerca de 250 MB para a tela e 500 MB para a API; a imagem da API fica com uns 1,8 GB). Depois, o n8n se configura sozinho: cria a conta local e a credencial de e-mail e publica os fluxos. Aguarde a mensagem `[anotaai] Importando o workflow anotaai-pedidos...` nos logs. A API cria o banco com um cardápio de exemplo.
 
 | Serviço | Endereço |
 | --- | --- |
 | **Aplicação (use esta)** | http://localhost:8080 |
-| n8n (fluxo, execuções e tabela) | http://localhost:5678 |
+| n8n (fluxos e execuções) | http://localhost:5678 |
 | Mailpit (e-mails de reposição) | http://localhost:8025 |
 | API (Swagger) | http://localhost:8000/docs |
 
@@ -196,7 +251,7 @@ A primeira vez demora alguns minutos, porque o build baixa os modelos Whisper (c
 
 1. Abra http://localhost:8080 no Chrome ou Edge e clique em **Gravar áudio**. Permita o microfone. O modelo carrega uns segundos na primeira vez.
 2. Diga "Dois x-búrgueres duplos e uma Coca-Cola" e clique em **Parar**. A linha do tempo avança e o pedido aparece como **Salvo**.
-3. Veja o pedido no n8n, em **Data tables → pedidos**.
+3. Veja o pedido com preços e total na própria tela, ou consulte `http://localhost:8000/pedidos` (e `/catalogo/produtos` para o cardápio).
 4. Diga "Acabou o tomate, compra dois pacotes de pão". O e-mail aparece no Mailpit.
 
 O n8n pede login. Use `admin@anotaai.local` e a senha `Anotaai123`. É uma conta local de demonstração e pode ser trocada em `N8N_EMAIL` e `N8N_SENHA` no `.env`.
@@ -250,9 +305,11 @@ Guias detalhados: [API](api-agente/README.md), [interface](frontend/README.md) e
 
 O workflow exportado está em [`n8n/anotaai.json`](n8n/anotaai.json).
 
+> **Atenção:** os prints desta seção são da v1, em que o pedido também passava pelo n8n e era gravado numa Data Table. Na v2 o pedido é gravado pela API no SQLite, e o fluxo do n8n ficou só com a reposição (Webhook → Escolher ação → Enviar reposição → Confirmar reposição, ou Ação inválida). Os prints serão refeitos.
+
 ### 7.1 Fluxo completo
 
-Webhook → Escolher ação → (Salvar pedido → Confirmar pedido) ou (Enviar reposição → Confirmar reposição) ou Ação inválida.
+Webhook → Escolher ação → (Enviar reposição → Confirmar reposição) ou Ação inválida. *(Na v1 havia também Salvar pedido → Confirmar pedido.)*
 
 ![Estrutura do fluxo](docs/imagesN8N/workflow.png)
 
@@ -300,13 +357,14 @@ Webhook → Escolher ação → (Salvar pedido → Confirmar pedido) ou (Enviar 
 
 - [x] Gravação e transcrição em português no navegador, sem enviar o áudio.
 - [x] API FastAPI com Gemini, prompt estruturado e resposta em JSON validada.
-- [x] Fluxo n8n com pedido (Data Table), reposição (e-mail) e rejeição de ação desconhecida.
+- [x] Fluxo n8n da reposição (e-mail) e rejeição de ação desconhecida.
+- [x] **Banco SQLite** com catálogo (categorias, produtos, apelidos) e pedidos com preço, total e pagamento. O catálogo entra no prompt, no vocabulário do Whisper e na validação dos itens.
 - [x] Integração API ↔ n8n com confirmação e proteção contra duplicidade (`comando_id`).
 - [x] Tratamento de esclarecimento, erros do Gemini e execução não confirmada.
 - [x] Interface minimalista com a atendente, botão de gravar no balão e linha do tempo ligada ao fluxo real.
 - [x] Docker Compose com interface, API, n8n e Mailpit. O n8n se configura sozinho.
 - [x] Entrada por **nota de voz no Telegram**: o n8n baixa o áudio, a API transcreve com Whisper local e o bot responde com o resultado.
-- [x] Testes automatizados da API (13 testes).
+- [x] Testes automatizados da API (41 testes).
 
 Verificado em ambiente Docker limpo: pedido, reposição (e-mail recebido no Mailpit), ação desconhecida (400) e esclarecimento rejeitado na execução (422). O caminho do Telegram foi testado com uma nota de voz real e devolveu "Pedido registrado" com os itens corretos. Reposição e esclarecimento pelo Telegram foram testados apenas com áudio sintético na API, não pelo bot.
 
@@ -314,7 +372,8 @@ Verificado em ambiente Docker limpo: pedido, reposição (e-mail recebido no Mai
 
 - O webhook do n8n não tem autenticação (uso local). Antes de expor na internet, usar *Header Auth*.
 - Cada fala pede uma única ação, e o destinatário da reposição é fixo no fluxo.
-- Os pedidos ficam na Data Table do n8n, que serve para demonstração e não para relatórios.
+- Os endpoints de catálogo e pedidos não têm autenticação (uso local). O SQLite atende uma lanchonete; para várias lojas, migrar para PostgreSQL.
+- Não há controle de estoque: a reposição é só um aviso por e-mail.
 - O Telegram é consultado a cada 45 s, então a resposta pode demorar até esse tempo. Com um túnel HTTPS, o Telegram Trigger do n8n entregaria na hora.
 - O workflow do Telegram lê o token do ambiente do n8n (`N8N_BLOCK_ENV_ACCESS_IN_NODE=false`). Em um servidor compartilhado, use uma credencial do n8n.
 - A transcrição na API usa CPU (2 a 4 s por áudio curto) e exige cerca de 1 GB de memória.
@@ -324,7 +383,7 @@ Verificado em ambiente Docker limpo: pedido, reposição (e-mail recebido no Mai
 
 1. **Receber o áudio também pelo WhatsApp.** O Telegram já funciona. O WhatsApp (Cloud API da Meta) usaria o mesmo endpoint `/comandos/audio`, trocando só o gatilho no n8n.
 2. **Usar o histórico de pedidos para ajudar o agente.** Enviar ao prompt os itens mais pedidos do estabelecimento (ex.: "X-tudo", "Coca lata"), para o modelo acertar nomes e variações. Isso resolve "o pedido de sempre" com confirmação.
-3. **Substituir a IA quando ela não for necessária.** Um catálogo de produtos com apelidos resolve falas simples por busca direta, sem chamar o Gemini, o que reduz custo e tempo. A IA fica para os casos ambíguos, e também vira plano B quando o Gemini estiver indisponível ou no limite.
-4. **Guardar o resultado em um lugar adequado.** Trocar a Data Table por um banco próprio (PostgreSQL) ou, para começar, por uma planilha do Google Sheets (nó nativo do n8n). Assim há histórico, filtros e relatórios.
+3. **Substituir a IA quando ela não for necessária.** O catálogo já tem a busca por nome e apelido que a API usa para conferir os itens ([`catalogo.py`](api-agente/catalogo.py)). Falta usá-la como caminho direto para falas simples, sem chamar o Gemini, e como plano B quando o Gemini estiver indisponível ou no limite.
+4. **Relatórios e outros destinos.** O histórico já está no SQLite. Falta expor relatórios (vendas por dia e por produto), exportar para o Google Sheets e, para várias lojas, migrar para PostgreSQL.
 5. **Enviar a lista de reposição para o celular do responsável** pelo bot, além do e-mail. Hoje o bot só responde a quem enviou o áudio.
 6. **Mais ações e mais comércios.** Avisar a cozinha, registrar perdas, e permitir catálogos e destinatários por estabelecimento.

@@ -7,6 +7,15 @@ function quantity(item) {
   return `${item.quantidade}${item.unidade ? ` ${item.unidade}` : ""}`;
 }
 
+function money(cents) {
+  return (cents / 100).toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
+}
+
+function payment({ status_pagamento, forma_pagamento }) {
+  if (status_pagamento === "pago") return forma_pagamento ? `pago (${forma_pagamento})` : "pago";
+  return "pagamento pendente";
+}
+
 function badge({ state, agent, automation, result }) {
   if (state === "listening") return { text: "Gravando…", tone: "active" };
   if (dictating.includes(state)) return { text: "Preparando…", tone: "active" };
@@ -64,13 +73,23 @@ export function RecordCard({ state, transcript, flow, onRetry, onRecordAgain }) 
         <div className="record-section" aria-live="polite">
           <h3>{result.acao === "registrar_pedido" ? "Itens do pedido" : "Itens da reposição"}</h3>
           <ul className="items">
-            {result.itens.map((item, index) => (
-              <li key={index}>
-                <span>{item.nome}{item.variacao ? ` · ${item.variacao}` : ""}</span>
-                <span className="qty">{quantity(item)}</span>
-              </li>
-            ))}
+            {result.linhas?.length > 0
+              ? result.linhas.map((linha) => (
+                  <li key={linha.id_produto}>
+                    <span>{linha.quantidade}x {linha.nome}</span>
+                    <span className="qty">{money(linha.valor_total_centavos)}</span>
+                  </li>
+                ))
+              : result.itens.map((item, index) => (
+                  <li key={index}>
+                    <span>{item.nome}{item.variacao ? ` · ${item.variacao}` : ""}</span>
+                    <span className="qty">{quantity(item)}</span>
+                  </li>
+                ))}
           </ul>
+          {result.total_centavos != null && (
+            <p className="total">Total {money(result.total_centavos)} · {payment(result)}</p>
+          )}
           {result.referencia && <p className="reference">Referência {result.referencia}</p>}
         </div>
       )}

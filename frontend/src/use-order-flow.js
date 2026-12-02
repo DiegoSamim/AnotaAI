@@ -43,8 +43,12 @@ export function useOrderFlow(state, transcript) {
 
       stage = "automation";
       setFlow({ ...idle, agent: "done", automation: "active", result: interpretation });
-      const { acao, itens, pergunta } = interpretation;
-      const executed = await post("/comandos/executar", { acao, itens, pergunta }, controller.signal);
+      const { acao, itens, pergunta, forma_pagamento, pago } = interpretation;
+      const executed = await post(
+        "/comandos/executar",
+        { acao, itens, pergunta, forma_pagamento, pago, transcricao: transcript },
+        controller.signal,
+      );
       setFlow({ ...idle, agent: "done", automation: "done", result: executed });
     })().catch((error) => {
       if (error.name === "AbortError") return;
