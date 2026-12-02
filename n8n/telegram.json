@@ -33,10 +33,6 @@
         "queryParameters": {
           "parameters": [
             {
-              "name": "offset",
-              "value": "={{ $getWorkflowStaticData('global').offset || 0 }}"
-            },
-            {
               "name": "timeout",
               "value": "40"
             },
@@ -58,14 +54,14 @@
     },
     {
       "parameters": {
-        "jsCode": "const dados = $getWorkflowStaticData('global');\nconst atualizacoes = $input.first().json.result || [];\nif (!atualizacoes.length) return [];\n\n// Confirma as mensagens já lidas antes de processar, para não repeti-las.\ndados.offset = Math.max(...atualizacoes.map((u) => u.update_id)) + 1;\n\nconst permitidos = ($env.TELEGRAM_CHAT_IDS || '').split(',').map((s) => s.trim()).filter(Boolean);\nconst saida = [];\nfor (const u of atualizacoes) {\n  const m = u.message;\n  if (!m) continue;\n  const base = { chat_id: m.chat.id, message_id: m.message_id };\n  if (!permitidos.includes(String(m.chat.id))) {\n    saida.push({ json: { ...base, texto: `Este bot é de uso restrito. Para liberar este chat, adicione ${m.chat.id} em TELEGRAM_CHAT_IDS.` } });\n    continue;\n  }\n  const arquivo = m.voice || m.audio;\n  if (arquivo) saida.push({ json: { ...base, file_id: arquivo.file_id } });\n  else saida.push({ json: { ...base, texto: 'Envie um áudio com o pedido ou com a lista de reposição.' } });\n}\nreturn saida;"
+        "jsCode": "const atualizacoes = $('Buscar mensagens').first().json.result || [];\nconsole.log(`[telegram] ${atualizacoes.length} atualização(ões) recebida(s)`);\n\nconst permitidos = ($env.TELEGRAM_CHAT_IDS || '').split(',').map((s) => s.trim()).filter(Boolean);\nconst saida = [];\nfor (const u of atualizacoes) {\n  const m = u.message;\n  if (!m) continue;\n  const base = { chat_id: m.chat.id, message_id: m.message_id };\n  if (!permitidos.includes(String(m.chat.id))) {\n    saida.push({ json: { ...base, texto: `Este bot é de uso restrito. Para liberar este chat, adicione ${m.chat.id} em TELEGRAM_CHAT_IDS.` } });\n    continue;\n  }\n  const arquivo = m.voice || m.audio;\n  if (arquivo) saida.push({ json: { ...base, file_id: arquivo.file_id } });\n  else saida.push({ json: { ...base, texto: 'Envie um áudio com o pedido ou com a lista de reposição.' } });\n}\nconsole.log('[telegram] itens para o fluxo:', JSON.stringify(saida.map((i) => i.json)));\nreturn saida;"
       },
       "id": "b1e1a0c2-0003-4a00-8000-000000000003",
       "name": "Separar mensagens",
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
       "position": [
-        440,
+        880,
         200
       ]
     },
@@ -99,7 +95,7 @@
       "type": "n8n-nodes-base.if",
       "typeVersion": 2.2,
       "position": [
-        660,
+        1100,
         200
       ]
     },
@@ -123,7 +119,7 @@
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
       "position": [
-        880,
+        1320,
         100
       ]
     },
@@ -144,7 +140,7 @@
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
       "position": [
-        1100,
+        1540,
         100
       ]
     },
@@ -177,21 +173,21 @@
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
       "position": [
-        1320,
+        1760,
         100
       ],
       "onError": "continueRegularOutput"
     },
     {
       "parameters": {
-        "jsCode": "const origem = $('Separar mensagens').item.json;\nconst r = $json;\nconst linha = (i) => `• ${i.nome}${i.variacao ? ` (${i.variacao})` : ''}: ${i.quantidade == null ? 'quantidade a definir' : `${i.quantidade}${i.unidade ? ` ${i.unidade}` : ''}`}`;\n\nlet texto;\nif (r.error) {\n  texto = 'Não consegui falar com o serviço agora. Tente de novo em instantes.';\n} else if (r.detail) {\n  const d = r.detail;\n  const motivo = typeof d === 'string' ? d : (d.message || 'Não foi possível processar o áudio.');\n  texto = d && d.comando_id\n    ? `${motivo} Referência: ${d.comando_id}. Confira o histórico antes de enviar de novo.`\n    : (typeof d === 'string' ? d : 'Não foi possível processar o áudio. Tente de novo.');\n} else {\n  const res = r.resultado;\n  const ouvi = `Ouvi: “${r.transcricao}”`;\n  if (res.status === 'precisa_esclarecimento') {\n    texto = `${res.pergunta}\\n\\nNada foi registrado. Envie o áudio de novo com o comando completo.\\n\\n${ouvi}`;\n  } else if (res.acao === 'registrar_pedido') {\n    texto = `Pedido registrado.\\n\\n${res.itens.map(linha).join('\\n')}\\n\\nReferência: ${res.referencia}\\n${ouvi}`;\n  } else {\n    texto = `Lista de reposição enviada.\\n\\n${res.itens.map(linha).join('\\n')}\\n\\n${ouvi}`;\n  }\n}\nreturn { json: { chat_id: origem.chat_id, message_id: origem.message_id, texto } };"
+        "jsCode": "const origem = $('Separar mensagens').item.json;\nconst r = $json;\nconst brl = (c) => `R$ ${(c / 100).toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;\nconst linhaPedido = (l) => `• ${l.quantidade}x ${l.nome} — ${brl(l.valor_total_centavos)}`;\nconst pagamento = (r) => r.status_pagamento === 'pago' ? `pago${r.forma_pagamento ? ` no ${r.forma_pagamento}` : ''}` : 'pagamento pendente';\nconst linha = (i) => `• ${i.nome}${i.variacao ? ` (${i.variacao})` : ''}: ${i.quantidade == null ? 'quantidade a definir' : `${i.quantidade}${i.unidade ? ` ${i.unidade}` : ''}`}`;\n\nconsole.log('[telegram] resposta da API:', JSON.stringify(r));\n\nlet texto;\nif (r.error) {\n  texto = 'Não consegui falar com o serviço agora. Tente de novo em instantes.';\n} else if (r.detail) {\n  const d = r.detail;\n  const motivo = typeof d === 'string' ? d : (d.message || 'Não foi possível processar o áudio.');\n  texto = d && d.comando_id\n    ? `${motivo} Referência: ${d.comando_id}. Confira o histórico antes de enviar de novo.`\n    : (typeof d === 'string' ? d : 'Não foi possível processar o áudio. Tente de novo.');\n} else {\n  const res = r.resultado;\n  const ouvi = `Ouvi: “${r.transcricao}”`;\n  if (!res) {\n    texto = `Áudio recebido e transcrito (agente desativado, nada foi registrado).\\n\\n${ouvi}`;\n  } else if (res.status === 'precisa_esclarecimento') {\n    texto = `${res.pergunta}\\n\\nNada foi registrado. Envie o áudio de novo com o comando completo.\\n\\n${ouvi}`;\n  } else if (res.acao === 'registrar_pedido') {\n    texto = `Pedido registrado.\\n\\n${res.linhas.map(linhaPedido).join('\\n')}\\n\\nTotal: ${brl(res.total_centavos)} (${pagamento(res)})\\nReferência: ${res.referencia}\\n\\n${ouvi}`;\n  } else {\n    texto = `Lista de reposição enviada.\\n\\n${res.itens.map(linha).join('\\n')}\\n\\n${ouvi}`;\n  }\n}\nconsole.log('[telegram] mensagem enviada ao chat:', texto);\nreturn { json: { chat_id: origem.chat_id, message_id: origem.message_id, texto } };"
       },
       "id": "b1e1a0c2-0008-4a00-8000-000000000008",
       "name": "Montar resposta",
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
       "position": [
-        1540,
+        1980,
         100
       ]
     },
@@ -209,7 +205,72 @@
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
       "position": [
-        1760,
+        2200,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "b1e1a0c2-0010-4a00-8000-0000000000a2",
+              "leftValue": "={{ ($json.result || []).length }}",
+              "rightValue": 0,
+              "operator": {
+                "type": "number",
+                "operation": "gt"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "b1e1a0c2-0010-4a00-8000-000000000010",
+      "name": "Tem mensagens?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        440,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "={{ 'https://api.telegram.org/bot' + $env.TELEGRAM_BOT_TOKEN + '/getUpdates' }}",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "offset",
+              "value": "={{ Math.max(...$('Buscar mensagens').first().json.result.map((u) => u.update_id)) + 1 }}"
+            },
+            {
+              "name": "timeout",
+              "value": "0"
+            },
+            {
+              "name": "limit",
+              "value": "1"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "b1e1a0c2-0011-4a00-8000-000000000011",
+      "name": "Confirmar leitura",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        660,
         200
       ]
     }
@@ -230,7 +291,7 @@
       "main": [
         [
           {
-            "node": "Separar mensagens",
+            "node": "Tem mensagens?",
             "type": "main",
             "index": 0
           }
@@ -309,11 +370,34 @@
           }
         ]
       ]
+    },
+    "Tem mensagens?": {
+      "main": [
+        [
+          {
+            "node": "Confirmar leitura",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        []
+      ]
+    },
+    "Confirmar leitura": {
+      "main": [
+        [
+          {
+            "node": "Separar mensagens",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
     }
   },
   "settings": {
     "executionOrder": "v1",
-    "saveDataSuccessExecution": "none"
+    "saveDataSuccessExecution": "all"
   },
   "active": true
 }

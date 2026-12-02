@@ -22,8 +22,8 @@
     {
       "parameters": {
         "mode": "expression",
-        "numberOutputs": 3,
-        "output": "={{ $json.body.acao === 'registrar_pedido' ? 0 : $json.body.acao === 'enviar_reposicao' ? 1 : 2 }}",
+        "numberOutputs": 2,
+        "output": "={{ $json.body.acao === 'enviar_reposicao' ? 0 : 1 }}",
         "options": {}
       },
       "id": "57198f78-08c4-47ee-bd8e-91dbff0f2538",
@@ -33,43 +33,6 @@
       "position": [
         220,
         180
-      ]
-    },
-    {
-      "parameters": {
-        "resource": "row",
-        "operation": "upsert",
-        "dataTableId": {
-          "__rl": true,
-          "mode": "name",
-          "value": "pedidos"
-        },
-        "matchType": "allConditions",
-        "filters": {
-          "conditions": [
-            {
-              "keyName": "comando_id",
-              "condition": "eq",
-              "keyValue": "={{ $json.body.comando_id }}"
-            }
-          ]
-        },
-        "columns": {
-          "mappingMode": "defineBelow",
-          "value": {
-            "comando_id": "={{ $json.body.comando_id }}",
-            "itens_json": "={{ JSON.stringify($json.body.itens) }}"
-          }
-        },
-        "options": {}
-      },
-      "id": "52cbb58a-a5a7-43e1-a019-a224d15bc0ef",
-      "name": "Salvar pedido",
-      "type": "n8n-nodes-base.dataTable",
-      "typeVersion": 1.1,
-      "position": [
-        450,
-        0
       ]
     },
     {
@@ -87,7 +50,7 @@
       "typeVersion": 2.1,
       "position": [
         450,
-        180
+        100
       ],
       "credentials": {
         "smtp": {
@@ -104,30 +67,13 @@
           "responseCode": 200
         }
       },
-      "id": "fdcd38df-6e55-481e-adbd-2182731a7dd7",
-      "name": "Confirmar pedido",
-      "type": "n8n-nodes-base.respondToWebhook",
-      "typeVersion": 1.5,
-      "position": [
-        700,
-        0
-      ]
-    },
-    {
-      "parameters": {
-        "respondWith": "json",
-        "responseBody": "={{ { status: 'executado', acao: $('Webhook').first().json.body.acao, comando_id: $('Webhook').first().json.body.comando_id } }}",
-        "options": {
-          "responseCode": 200
-        }
-      },
       "id": "8d9eb1e9-bdeb-4de8-8227-729fb5d36993",
       "name": "Confirmar reposição",
       "type": "n8n-nodes-base.respondToWebhook",
       "typeVersion": 1.5,
       "position": [
         700,
-        180
+        100
       ]
     },
     {
@@ -144,7 +90,7 @@
       "typeVersion": 1.5,
       "position": [
         450,
-        370
+        300
       ]
     }
   ],
@@ -164,13 +110,6 @@
       "main": [
         [
           {
-            "node": "Salvar pedido",
-            "type": "main",
-            "index": 0
-          }
-        ],
-        [
-          {
             "node": "Enviar reposição",
             "type": "main",
             "index": 0
@@ -179,17 +118,6 @@
         [
           {
             "node": "Ação inválida",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "Salvar pedido": {
-      "main": [
-        [
-          {
-            "node": "Confirmar pedido",
             "type": "main",
             "index": 0
           }

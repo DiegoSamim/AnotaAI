@@ -1,9 +1,10 @@
 #!/bin/sh
-# Prepara o n8n na primeira execução (conta local, credencial SMTP e workflows
-# publicados) e garante a tabela "pedidos" a cada inicialização.
+# Prepara o n8n na primeira execução (conta local e credencial SMTP) e mantém os
+# workflows do repositório importados e publicados.
 set -eu
 
 MARCA=/home/node/.n8n/.anotaai-configurado
+MARCA_ACAO=/home/node/.n8n/.anotaai-acao
 MARCA_TELEGRAM=/home/node/.n8n/.anotaai-telegram
 URL=http://127.0.0.1:5678
 EMAIL="${ANOTAAI_N8N_EMAIL:-admin@anotaai.local}"
@@ -11,7 +12,7 @@ SENHA="${ANOTAAI_N8N_SENHA:-Anotaai123}"
 
 esperar_n8n() {
   tentativas=0
-  until wget -qO- "$URL/healthz" >/dev/null 2>&1; do
+  until wget -qO- "$URL/healthz/readiness" >/dev/null 2>&1; do
     tentativas=$((tentativas + 1))
     [ "$tentativas" -gt 90 ] && { echo "[anotaai] n8n não iniciou a tempo." >&2; return 1; }
     sleep 2
@@ -41,36 +42,30 @@ if [ ! -f "$MARCA" ]; then
   wait "$PID" 2>/dev/null || true
 
   n8n import:credentials --input=/setup/credenciais.json
-  n8n import:workflow --input=/setup/criar-tabela.json
-  n8n import:workflow --input=/workflow/anotaai.json
-  n8n publish:workflow --id=anotaai-criar-tabela
-  n8n publish:workflow --id=anotaai-pedidos
   touch "$MARCA"
   trap - EXIT
   echo "[anotaai] Configuração concluída."
 fi
 
-# Entrada pelo Telegram: só entra em ação se houver token. Vale também para
-# instâncias criadas antes desta função existir.
-if [ -n "${TELEGRAM_BOT_TOKEN:-}" ] && [ ! -f "$MARCA_TELEGRAM" ] && [ -f "$MARCA" ]; then
-  echo "[anotaai] Importando o workflow do Telegram..."
-  n8n import:workflow --input=/workflow/telegram.json
-  n8n publish:workflow --id=anotaai-telegram
-  touch "$MARCA_TELEGRAM"
-fi
+# Importa e publica um workflow do repositório sempre que o arquivo muda (a soma fica
+# guardada no volume). Vale também para instâncias criadas antes da mudança.
+sincronizar() {
+  arquivo=$1; id=$2; marca=$3
+  soma=$(md5sum "$arquivo" | cut -d' ' -f1)
+  if [ "$(cat "$marca" 2>/dev/null || true)" != "$soma" ]; then
+    echo "[anotaai] Importando o workflow $id..."
+    n8n import:workflow --input="$arquivo"
+    n8n publish:workflow --id="$id"
+    echo "$soma" > "$marca"
+  fi
+}
 
-# Cria a tabela "pedidos" (sem erro se ela já existir) assim que o n8n responder.
-(
-  esperar_n8n || exit 0
-  for _ in 1 2 3 4 5; do
-    if wget -qO- --header 'Content-Type: application/json' --post-data '{}' \
-      "$URL/webhook/anotaai-preparar" >/dev/null 2>&1; then
-      echo "[anotaai] Tabela pedidos pronta."
-      exit 0
-    fi
-    sleep 3
-  done
-  echo "[anotaai] Não foi possível preparar a tabela pedidos." >&2
-) &
+# Reposição por e-mail. O pedido não passa mais pelo n8n: a API grava no próprio banco.
+sincronizar /workflow/anotaai.json anotaai-pedidos "$MARCA_ACAO"
+
+# Entrada pelo Telegram: só entra em ação se houver token.
+if [ -n "${TELEGRAM_BOT_TOKEN:-}" ]; then
+  sincronizar /workflow/telegram.json anotaai-telegram "$MARCA_TELEGRAM"
+fi
 
 exec n8n start

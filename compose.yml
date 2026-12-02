@@ -1,4 +1,4 @@
-# AnotaAI completo: interface, API do agente, n8n e caixa de e-mail local.
+# AnotaAI completo: interface, API do agente (com banco SQLite), n8n e caixa de e-mail local.
 # Uso: copie .env.example para .env, preencha GEMINI_API_KEY e execute `docker compose up --build`.
 services:
   frontend:
@@ -13,8 +13,14 @@ services:
     environment:
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}
       GEMINI_MODEL: ${GEMINI_MODEL:-gemini-3.5-flash-lite}
-      WHISPER_PROMPT: "${WHISPER_PROMPT-Pedido de lanchonete: x-búrguer, x-tudo, x-salada, Coca-Cola, tapioca, pão, leite, tomate.}"
+      # Modo de teste: false para depois da transcrição, sem chamar o Gemini. Use true para o fluxo completo.
+      AGENTE_ATIVO: ${AGENTE_ATIVO:-false}
+      # Vazio: o vocabulário do Whisper vem dos produtos do catálogo.
+      WHISPER_PROMPT: "${WHISPER_PROMPT:-}"
+      DB_PATH: /data/anotaai.db
       N8N_WEBHOOK_URL: http://n8n:5678/webhook/anotaai
+    volumes:
+      - api_data:/data
     ports:
       - "127.0.0.1:${API_PORT:-8000}:8000"
     depends_on:
@@ -23,6 +29,7 @@ services:
   n8n:
     image: docker.n8n.io/n8nio/n8n:2.49.6
     entrypoint: ["/bin/sh", "/entrypoint/anotaai.sh"]
+    restart: unless-stopped
     ports:
       - "127.0.0.1:${N8N_PORT:-5678}:5678"
     environment:
@@ -33,6 +40,8 @@ services:
       ANOTAAI_N8N_SENHA: ${N8N_SENHA:-Anotaai123}
       # Entrada pelo Telegram (opcional). O workflow lê estas variáveis com $env.
       N8N_BLOCK_ENV_ACCESS_IN_NODE: "false"
+      # Mostra o console.log dos nós de código em `docker compose logs n8n`.
+      CODE_ENABLE_STDOUT: "true"
       TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
       TELEGRAM_CHAT_IDS: ${TELEGRAM_CHAT_IDS:-}
     volumes:
@@ -54,3 +63,4 @@ services:
 
 volumes:
   n8n_data:
+  api_data:
