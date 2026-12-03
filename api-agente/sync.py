@@ -24,7 +24,7 @@ TABELAS = [
     ("produto_apelidos", "id_apelido"),
     ("pedidos", "id"),
 ]
-BOOLEANAS = {"produtos": ("vendavel", "ativo")}
+BOOLEANAS = {"produtos": ("ativo",)}
 LOTE = 500
 _trava = asyncio.Lock()
 

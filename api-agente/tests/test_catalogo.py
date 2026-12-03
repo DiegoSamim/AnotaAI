@@ -38,6 +38,22 @@ class CatalogoTests(BancoTestCase):
             self.assertEqual(catalogo.resolver_produto(con, "x-burgers")["nome"], "X-Búrguer")
             self.assertIsNone(catalogo.resolver_produto(con, "pizza de calabresa"))
 
+    def test_nome_que_serve_para_dois_produtos_nao_e_resolvido(self):
+        with conexao() as con:
+            categoria = con.execute("SELECT id_categoria FROM categorias WHERE nome = 'Bebidas'").fetchone()[0]
+            for tamanho, valor in (("400mL", 1000), ("500mL", 1200)):
+                con.execute("INSERT INTO produtos (nome, valor_centavos, id_categoria) VALUES (?, ?, ?)", (f"Suco de Teste {tamanho}", valor, categoria))
+            self.assertIsNone(catalogo.resolver_produto(con, "suco de teste"))
+            self.assertEqual(catalogo.resolver_produto(con, "Suco de Teste 400mL")["valor_centavos"], 1000)
+            self.assertEqual(catalogo.resolver_produto(con, "suco de teste 500ml")["valor_centavos"], 1200)
+
+    def test_palavra_a_menos_nao_e_erro_de_grafia(self):
+        with conexao() as con:
+            categoria = con.execute("SELECT id_categoria FROM categorias WHERE nome = 'Lanches'").fetchone()[0]
+            con.execute("INSERT INTO produtos (nome, valor_centavos, id_categoria) VALUES ('Frango com Ovo e Queijo', 1500, ?)", (categoria,))
+            self.assertIsNone(catalogo.resolver_produto(con, "frango com queijo"))
+            self.assertEqual(catalogo.resolver_produto(con, "frango com ovo e queijo")["valor_centavos"], 1500)
+
     def test_produto_inativo_nao_e_resolvido(self):
         with conexao() as con:
             con.execute("UPDATE produtos SET ativo = 0 WHERE nome = 'Tapioca'")
@@ -94,6 +110,29 @@ class MigracaoTests(unittest.TestCase):
                 con.execute("INSERT INTO categorias (nome, tipo) VALUES ('Z', 'XYZ')")
 
 
+    def test_banco_antigo_perde_a_coluna_vendavel_sem_perder_produtos(self):
+        pasta = tempfile.TemporaryDirectory()
+        self.addCleanup(pasta.cleanup)
+        caminho = str(Path(pasta.name) / "antigo.db")
+        antigo = sqlite3.connect(caminho)
+        antigo.executescript("""
+            CREATE TABLE categorias (id_categoria INTEGER PRIMARY KEY, nome TEXT NOT NULL UNIQUE, descricao TEXT);
+            CREATE TABLE produtos (id_produto INTEGER PRIMARY KEY, nome TEXT NOT NULL UNIQUE, descricao TEXT,
+                valor_centavos INTEGER NOT NULL, id_categoria INTEGER NOT NULL REFERENCES categorias (id_categoria),
+                unidade TEXT NOT NULL DEFAULT 'unidade', vendavel INTEGER NOT NULL DEFAULT 1 CHECK (vendavel IN (0, 1)),
+                ativo INTEGER NOT NULL DEFAULT 1);
+            INSERT INTO categorias (nome) VALUES ('Lanches'), ('Insumos');
+            INSERT INTO produtos (nome, valor_centavos, id_categoria, vendavel) VALUES ('X', 1400, 1, 1), ('Pão', 0, 2, 0);
+        """)
+        antigo.commit()
+        antigo.close()
+        with patch.dict("os.environ", {"DB_PATH": caminho}), conexao() as con:
+            colunas = [linha[1] for linha in con.execute("PRAGMA table_info(produtos)")]
+            self.assertNotIn("vendavel", colunas)
+            por_nome = {p["nome"]: p["vendavel"] for p in catalogo.listar_produtos(con)}
+            self.assertEqual(por_nome, {"X": True, "Pão": False})
+
+
 class RotasCatalogoTests(BancoTestCase):
     def test_lista_categorias_e_produtos(self):
         self.assertIn("Lanches", [c["nome"] for c in self.cliente.get("/catalogo/categorias").json()])
@@ -128,6 +167,19 @@ class RotasCatalogoTests(BancoTestCase):
         self.assertEqual((padrao.status_code, padrao.json()["tipo"]), (201, "VENDA"))
         despesa = self.cliente.post("/catalogo/categorias", json={"nome": "Luz", "tipo": "DESPESA"})
         self.assertEqual(despesa.json()["tipo"], "DESPESA")
+
+    def test_vendavel_vem_do_tipo_da_categoria_e_muda_com_ela(self):
+        categorias = {c["nome"]: c["id_categoria"] for c in self.cliente.get("/catalogo/categorias").json()}
+        criado = self.cliente.post("/catalogo/produtos", json={"nome": "Doce X", "valor_centavos": 500, "id_categoria": categorias["Lanches"]}).json()
+        self.assertTrue(criado["vendavel"])
+        movido = self.cliente.patch(f"/catalogo/produtos/{criado['id_produto']}", json={"id_categoria": categorias["Insumos"]}).json()
+        self.assertFalse(movido["vendavel"])
+        with conexao() as con:
+            self.assertFalse(catalogo.obter_produto(con, criado["id_produto"])["vendavel"])
+
+    def test_vendavel_nao_e_mais_campo_do_produto(self):
+        resposta = self.cliente.post("/catalogo/produtos", json={"nome": "Y", "valor_centavos": 1, "id_categoria": 1, "vendavel": False})
+        self.assertEqual(resposta.status_code, 422)
 
     def test_tipo_invalido_retorna_422(self):
         self.assertEqual(self.cliente.post("/catalogo/categorias", json={"nome": "X", "tipo": "OUTRO"}).status_code, 422)

@@ -20,7 +20,6 @@ create table if not exists public.produtos (
     valor_centavos integer not null check (valor_centavos >= 0),
     id_categoria   integer not null references public.categorias (id_categoria),
     unidade        text not null default 'unidade',
-    vendavel       boolean not null default true,
     ativo          boolean not null default true
 );
 

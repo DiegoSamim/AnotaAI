@@ -28,6 +28,13 @@ def _migrar(con: sqlite3.Connection) -> None:
         con.execute("UPDATE categorias SET tipo = 'DESPESA' WHERE nome = 'Insumos'")
 
 
+def _migrar_produtos(con: sqlite3.Connection) -> None:
+    """O que pode ser pedido passou a depender do tipo da categoria: a coluna vendavel saiu de produtos."""
+    colunas = {linha[1] for linha in con.execute("PRAGMA table_info(produtos)")}
+    if "vendavel" in colunas:
+        con.execute("ALTER TABLE produtos DROP COLUMN vendavel")
+
+
 def _preparar(path: str) -> None:
     """Cria as tabelas e, só se o arquivo for novo, o cardápio de exemplo.
 
@@ -44,6 +51,7 @@ def _preparar(path: str) -> None:
         con.execute("PRAGMA journal_mode=DELETE")
         con.executescript(SCHEMA.read_text(encoding="utf-8"))
         _migrar(con)
+        _migrar_produtos(con)
         if novo:
             semear(con)
         con.commit()

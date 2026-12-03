@@ -15,8 +15,6 @@ CREATE TABLE IF NOT EXISTS produtos (
     valor_centavos INTEGER NOT NULL CHECK (valor_centavos >= 0),
     id_categoria   INTEGER NOT NULL REFERENCES categorias (id_categoria),
     unidade        TEXT NOT NULL DEFAULT 'unidade',
-    -- 0 = insumo (pão, tomate): entra só em reposição, não em pedido de cliente.
-    vendavel       INTEGER NOT NULL DEFAULT 1 CHECK (vendavel IN (0, 1)),
     ativo          INTEGER NOT NULL DEFAULT 1 CHECK (ativo IN (0, 1))
 );
 

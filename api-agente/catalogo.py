@@ -16,7 +16,7 @@ def listar_categorias(con) -> list[dict]:
 def listar_produtos(con, categoria: int | None = None, busca: str | None = None, so_ativos: bool = True) -> list[dict]:
     sql = (
         "SELECT p.id_produto, p.nome, p.descricao, p.valor_centavos, p.id_categoria, c.nome AS categoria, "
-        "p.unidade, p.vendavel, p.ativo FROM produtos p JOIN categorias c USING (id_categoria) WHERE 1=1"
+        "p.unidade, (c.tipo = 'VENDA') AS vendavel, p.ativo FROM produtos p JOIN categorias c USING (id_categoria) WHERE 1=1"
     )
     params: list = []
     if so_ativos:
@@ -40,7 +40,8 @@ def listar_produtos(con, categoria: int | None = None, busca: str | None = None,
 
 def obter_produto(con, id_produto: int) -> dict | None:
     linha = con.execute(
-        "SELECT id_produto, nome, valor_centavos, unidade, vendavel, ativo FROM produtos WHERE id_produto = ?",
+        "SELECT p.id_produto, p.nome, p.valor_centavos, p.unidade, (c.tipo = 'VENDA') AS vendavel, p.ativo "
+        "FROM produtos p JOIN categorias c USING (id_categoria) WHERE p.id_produto = ?",
         (id_produto,),
     ).fetchone()
     return dict(linha) if linha else None
@@ -62,14 +63,28 @@ def resolver_produto(con, nome: str, variacao: str | None = None) -> dict | None
         if candidato in indice:
             return obter_produto(con, indice[candidato])
     for candidato in candidatos:
-        parecidos = difflib.get_close_matches(candidato, indice, n=1, cutoff=0.85)
-        if parecidos:
-            return obter_produto(con, indice[parecidos[0]])
+        # Melhor nota de cada produto (pelo nome ou por qualquer apelido).
+        # Só compara frases com o mesmo número de palavras: erro de digitação troca letras, e uma
+        # palavra a menos ("frango com queijo" x "frango com ovo e queijo") já é outro produto.
+        notas: dict[int, float] = {}
+        for chave, id_produto in indice.items():
+            if len(chave.split()) != len(candidato.split()):
+                continue
+            nota = difflib.SequenceMatcher(None, candidato, chave).ratio()
+            notas[id_produto] = max(nota, notas.get(id_produto, 0.0))
+        ranking = sorted(notas.items(), key=lambda par: par[1], reverse=True)
+        if ranking and ranking[0][1] >= 0.85:
+            # Dois produtos quase empatados ("suco de laranja" serve para 400mL e 500mL): não escolhe.
+            if len(ranking) > 1 and ranking[1][1] >= ranking[0][1] - 0.05:
+                return None
+            return obter_produto(con, ranking[0][0])
     return None
 
 
 def sugerir(con, nome: str, limite: int = 3) -> list[str]:
-    vendaveis = {normalizar(l["nome"]): l["nome"] for l in con.execute("SELECT nome FROM produtos WHERE ativo = 1 AND vendavel = 1")}
+    vendaveis = {normalizar(l["nome"]): l["nome"] for l in con.execute(
+        "SELECT p.nome FROM produtos p JOIN categorias c USING (id_categoria) WHERE p.ativo = 1 AND c.tipo = 'VENDA'"
+    )}
     return [vendaveis[n] for n in difflib.get_close_matches(normalizar(nome), vendaveis, n=limite, cutoff=0.6)]
 
 

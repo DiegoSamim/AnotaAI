@@ -35,7 +35,6 @@ class NovoProduto(BaseModel):
     valor_centavos: int = Field(ge=0)
     id_categoria: int
     unidade: str = Field(default="unidade", min_length=1)
-    vendavel: bool = True
     apelidos: list[str] = []
 
 
@@ -46,7 +45,6 @@ class AlteracaoProduto(BaseModel):
     valor_centavos: int | None = Field(default=None, ge=0)
     id_categoria: int | None = None
     unidade: str | None = Field(default=None, min_length=1)
-    vendavel: bool | None = None
     ativo: bool | None = None
     apelidos: list[str] | None = None
 
@@ -98,8 +96,8 @@ async def listar_produtos(categoria: int | None = None, q: str | None = None, in
 async def criar_produto(produto: NovoProduto):
     def criar(con):
         cursor = con.execute(
-            "INSERT INTO produtos (nome, descricao, valor_centavos, id_categoria, unidade, vendavel) VALUES (?, ?, ?, ?, ?, ?)",
-            (produto.nome, produto.descricao, produto.valor_centavos, produto.id_categoria, produto.unidade, int(produto.vendavel)),
+            "INSERT INTO produtos (nome, descricao, valor_centavos, id_categoria, unidade) VALUES (?, ?, ?, ?, ?)",
+            (produto.nome, produto.descricao, produto.valor_centavos, produto.id_categoria, produto.unidade),
         )
         _gravar_apelidos(con, cursor.lastrowid, produto.apelidos)
         return next(p for p in catalogo.listar_produtos(con, so_ativos=False) if p["id_produto"] == cursor.lastrowid)

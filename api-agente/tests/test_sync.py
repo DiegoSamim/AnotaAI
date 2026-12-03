@@ -51,7 +51,7 @@ class SyncTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(req.headers["apikey"], "sb_secret_de_teste")
         self.assertNotIn("authorization", req.headers)
         self.assertIn("merge-duplicates", req.headers["prefer"])
-        self.assertIs(corpo[0]["vendavel"], True)  # SQLite guarda 0/1; o Postgres espera boolean
+        self.assertIs(corpo[0]["ativo"], True)  # SQLite guarda 0/1; o Postgres espera boolean
 
     async def test_so_o_que_mudou_e_reenviado_e_a_ultima_operacao_vence(self):
         await sync.sincronizar(self.transporte())

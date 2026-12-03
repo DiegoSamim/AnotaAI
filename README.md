@@ -162,7 +162,6 @@ erDiagram
         int valor_centavos
         int id_categoria FK
         text unidade
-        int vendavel
         int ativo }
     produto_apelidos { int id_apelido PK
         int id_produto FK
@@ -183,7 +182,7 @@ erDiagram
 - **Preço congelado:** `valor_unitario_centavos` guarda o preço da hora da venda. Mudar o cardápio depois não altera pedidos antigos.
 - **Apelidos** ajudam a transcrição e a IA ("x tudo", "coca", "refri").
 - **`tipo` da categoria** separa `VENDA` (o que o cliente compra) de `DESPESA` (o que a lanchonete compra, como insumos e despesas gerais).
-- **`vendavel = 0`** marca insumos (pão, tomate): entram em reposição, mas não em pedido de cliente.
+- **O que pode ser pedido** vem do `tipo` da categoria do produto: `VENDA` entra em pedido de cliente; `DESPESA` (pão, tomate) entra só em reposição. A API devolve o campo `vendavel` já calculado, e para mudar o produto de lado basta trocar a categoria dele.
 - O vocabulário que orienta o Whisper (`initial_prompt`) também vem dos nomes do catálogo.
 - `transcricao` guarda o que foi ouvido, para auditoria.
 
