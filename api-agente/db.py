@@ -21,15 +21,22 @@ def _abrir(path: str) -> sqlite3.Connection:
 
 
 def _preparar(path: str) -> None:
-    """Cria as tabelas e o cardápio de exemplo na primeira vez que o arquivo é usado."""
+    """Cria as tabelas e, só se o arquivo for novo, o cardápio de exemplo.
+
+    Um banco que já existe nunca é semeado de novo, mesmo vazio: quem limpou o cardápio
+    para cadastrar o seu não quer o de exemplo de volta.
+    """
     from seed import semear
 
+    novo = not Path(path).exists()
     Path(path).parent.mkdir(parents=True, exist_ok=True)
     con = _abrir(path)
     try:
-        con.execute("PRAGMA journal_mode=WAL")
+        # Diário padrão (não WAL): o arquivo pode ser aberto por um cliente como o DBeaver enquanto a API roda.
+        con.execute("PRAGMA journal_mode=DELETE")
         con.executescript(SCHEMA.read_text(encoding="utf-8"))
-        semear(con)
+        if novo:
+            semear(con)
         con.commit()
     finally:
         con.close()

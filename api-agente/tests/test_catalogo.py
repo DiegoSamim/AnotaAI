@@ -64,6 +64,17 @@ class CatalogoTests(BancoTestCase):
             self.assertEqual(con.execute("SELECT COUNT(*) FROM produtos").fetchone()[0], antes)
 
 
+    def test_banco_limpo_nao_recebe_o_cardapio_de_exemplo_de_volta(self):
+        import db
+        with conexao() as con:
+            for tabela in ("pedidos", "produto_apelidos", "produtos", "categorias"):
+                con.execute(f"DELETE FROM {tabela}")
+        db._prontos.clear()
+        with conexao() as con:
+            self.assertEqual(con.execute("SELECT COUNT(*) FROM produtos").fetchone()[0], 0)
+            self.assertEqual(con.execute("SELECT COUNT(*) FROM categorias").fetchone()[0], 0)
+
+
 class RotasCatalogoTests(BancoTestCase):
     def test_lista_categorias_e_produtos(self):
         self.assertIn("Lanches", [c["nome"] for c in self.cliente.get("/catalogo/categorias").json()])
