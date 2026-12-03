@@ -5,8 +5,13 @@
 create table if not exists public.categorias (
     id_categoria integer primary key,
     nome         text not null unique,
-    descricao    text
+    descricao    text,
+    -- VENDA: o que o cliente compra. DESPESA: o que a lanchonete compra (insumos, despesas gerais).
+    tipo         text not null default 'VENDA' check (tipo in ('VENDA', 'DESPESA'))
 );
+
+-- Bancos criados antes da coluna tipo:
+alter table public.categorias add column if not exists tipo text not null default 'VENDA' check (tipo in ('VENDA', 'DESPESA'));
 
 create table if not exists public.produtos (
     id_produto     integer primary key,

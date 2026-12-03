@@ -3,7 +3,9 @@
 CREATE TABLE IF NOT EXISTS categorias (
     id_categoria INTEGER PRIMARY KEY,
     nome         TEXT NOT NULL UNIQUE,
-    descricao    TEXT
+    descricao    TEXT,
+    -- VENDA: o que o cliente compra. DESPESA: o que a lanchonete compra (insumos, despesas gerais).
+    tipo         TEXT NOT NULL DEFAULT 'VENDA' CHECK (tipo IN ('VENDA', 'DESPESA'))
 );
 
 CREATE TABLE IF NOT EXISTS produtos (

@@ -2,11 +2,12 @@
 
 from catalogo import normalizar
 
+# (nome, descrição, tipo)
 CATEGORIAS = [
-    ("Lanches", "Sanduíches e tapiocas"),
-    ("Bebidas", "Refrigerantes, sucos e café"),
-    ("Porções", "Porções para compartilhar"),
-    ("Insumos", "Ingredientes comprados na reposição, não vendidos ao cliente"),
+    ("Lanches", "Sanduíches e tapiocas", "VENDA"),
+    ("Bebidas", "Refrigerantes, sucos e café", "VENDA"),
+    ("Porções", "Porções para compartilhar", "VENDA"),
+    ("Insumos", "Ingredientes comprados na reposição, não vendidos ao cliente", "DESPESA"),
 ]
 
 # (nome, categoria, valor em centavos, unidade, vendável, apelidos)
@@ -37,8 +38,8 @@ PRODUTOS = [
 def semear(con):
     if con.execute("SELECT 1 FROM categorias LIMIT 1").fetchone():
         return
-    for nome, descricao in CATEGORIAS:
-        con.execute("INSERT INTO categorias (nome, descricao) VALUES (?, ?)", (nome, descricao))
+    for nome, descricao, tipo in CATEGORIAS:
+        con.execute("INSERT INTO categorias (nome, descricao, tipo) VALUES (?, ?, ?)", (nome, descricao, tipo))
     ids = {nome: id_categoria for id_categoria, nome in con.execute("SELECT id_categoria, nome FROM categorias")}
     for nome, categoria, valor, unidade, vendavel, apelidos in PRODUTOS:
         cursor = con.execute(

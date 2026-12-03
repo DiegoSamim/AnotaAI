@@ -10,7 +10,7 @@ def normalizar(texto: str) -> str:
 
 
 def listar_categorias(con) -> list[dict]:
-    return [dict(l) for l in con.execute("SELECT id_categoria, nome, descricao FROM categorias ORDER BY nome")]
+    return [dict(l) for l in con.execute("SELECT id_categoria, nome, descricao, tipo FROM categorias ORDER BY nome")]
 
 
 def listar_produtos(con, categoria: int | None = None, busca: str | None = None, so_ativos: bool = True) -> list[dict]:

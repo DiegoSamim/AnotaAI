@@ -25,6 +25,7 @@ class NovaCategoria(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     nome: str = Field(min_length=1, max_length=60)
     descricao: str | None = None
+    tipo: Literal["VENDA", "DESPESA"] = "VENDA"
 
 
 class NovoProduto(BaseModel):
@@ -78,7 +79,9 @@ async def listar_categorias():
 @router.post("/catalogo/categorias", status_code=201)
 async def criar_categoria(categoria: NovaCategoria):
     def criar(con):
-        cursor = con.execute("INSERT INTO categorias (nome, descricao) VALUES (?, ?)", (categoria.nome, categoria.descricao))
+        cursor = con.execute(
+            "INSERT INTO categorias (nome, descricao, tipo) VALUES (?, ?, ?)", (categoria.nome, categoria.descricao, categoria.tipo)
+        )
         return {"id_categoria": cursor.lastrowid, **categoria.model_dump()}
     try:
         return await _consultar(criar)

@@ -154,7 +154,8 @@ erDiagram
     produtos ||--o{ pedidos : "vendido em"
     categorias { int id_categoria PK
         text nome
-        text descricao }
+        text descricao
+        text tipo }
     produtos { int id_produto PK
         text nome
         text descricao
@@ -181,6 +182,7 @@ erDiagram
 - **Uma linha por produto** em `pedidos`; `id_pedido` agrupa as linhas de um mesmo pedido. O total do pedido é a soma (view `pedidos_resumo`).
 - **Preço congelado:** `valor_unitario_centavos` guarda o preço da hora da venda. Mudar o cardápio depois não altera pedidos antigos.
 - **Apelidos** ajudam a transcrição e a IA ("x tudo", "coca", "refri").
+- **`tipo` da categoria** separa `VENDA` (o que o cliente compra) de `DESPESA` (o que a lanchonete compra, como insumos e despesas gerais).
 - **`vendavel = 0`** marca insumos (pão, tomate): entram em reposição, mas não em pedido de cliente.
 - O vocabulário que orienta o Whisper (`initial_prompt`) também vem dos nomes do catálogo.
 - `transcricao` guarda o que foi ouvido, para auditoria.

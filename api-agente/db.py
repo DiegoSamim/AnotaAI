@@ -20,6 +20,14 @@ def _abrir(path: str) -> sqlite3.Connection:
     return con
 
 
+def _migrar(con: sqlite3.Connection) -> None:
+    """Ajusta bancos criados por versões antigas (CREATE TABLE IF NOT EXISTS não altera tabelas existentes)."""
+    colunas = {linha[1] for linha in con.execute("PRAGMA table_info(categorias)")}
+    if "tipo" not in colunas:
+        con.execute("ALTER TABLE categorias ADD COLUMN tipo TEXT NOT NULL DEFAULT 'VENDA' CHECK (tipo IN ('VENDA', 'DESPESA'))")
+        con.execute("UPDATE categorias SET tipo = 'DESPESA' WHERE nome = 'Insumos'")
+
+
 def _preparar(path: str) -> None:
     """Cria as tabelas e, só se o arquivo for novo, o cardápio de exemplo.
 
@@ -35,6 +43,7 @@ def _preparar(path: str) -> None:
         # Diário padrão (não WAL): o arquivo pode ser aberto por um cliente como o DBeaver enquanto a API roda.
         con.execute("PRAGMA journal_mode=DELETE")
         con.executescript(SCHEMA.read_text(encoding="utf-8"))
+        _migrar(con)
         if novo:
             semear(con)
         con.commit()

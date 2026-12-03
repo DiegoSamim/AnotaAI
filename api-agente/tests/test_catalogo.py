@@ -75,6 +75,25 @@ class CatalogoTests(BancoTestCase):
             self.assertEqual(con.execute("SELECT COUNT(*) FROM categorias").fetchone()[0], 0)
 
 
+class MigracaoTests(unittest.TestCase):
+    def test_banco_antigo_sem_tipo_ganha_a_coluna(self):
+        pasta = tempfile.TemporaryDirectory()
+        self.addCleanup(pasta.cleanup)
+        caminho = str(Path(pasta.name) / "antigo.db")
+        antigo = sqlite3.connect(caminho)
+        antigo.executescript("""
+            CREATE TABLE categorias (id_categoria INTEGER PRIMARY KEY, nome TEXT NOT NULL UNIQUE, descricao TEXT);
+            INSERT INTO categorias (nome) VALUES ('Lanches'), ('Insumos');
+        """)
+        antigo.commit()
+        antigo.close()
+        with patch.dict("os.environ", {"DB_PATH": caminho}), conexao() as con:
+            tipos = dict(con.execute("SELECT nome, tipo FROM categorias").fetchall())
+            self.assertEqual(tipos, {"Lanches": "VENDA", "Insumos": "DESPESA"})
+            with self.assertRaises(sqlite3.IntegrityError):
+                con.execute("INSERT INTO categorias (nome, tipo) VALUES ('Z', 'XYZ')")
+
+
 class RotasCatalogoTests(BancoTestCase):
     def test_lista_categorias_e_produtos(self):
         self.assertIn("Lanches", [c["nome"] for c in self.cliente.get("/catalogo/categorias").json()])
@@ -101,6 +120,17 @@ class RotasCatalogoTests(BancoTestCase):
         repetido = self.cliente.post("/catalogo/produtos", json={"nome": "Tapioca", "valor_centavos": 1, "id_categoria": categoria})
         self.assertEqual(repetido.status_code, 409)
         self.assertEqual(self.cliente.patch("/catalogo/produtos/9999", json={"valor_centavos": 1}).status_code, 404)
+
+    def test_categoria_tem_tipo_venda_ou_despesa(self):
+        por_nome = {c["nome"]: c["tipo"] for c in self.cliente.get("/catalogo/categorias").json()}
+        self.assertEqual((por_nome["Lanches"], por_nome["Insumos"]), ("VENDA", "DESPESA"))
+        padrao = self.cliente.post("/catalogo/categorias", json={"nome": "Nova"})
+        self.assertEqual((padrao.status_code, padrao.json()["tipo"]), (201, "VENDA"))
+        despesa = self.cliente.post("/catalogo/categorias", json={"nome": "Luz", "tipo": "DESPESA"})
+        self.assertEqual(despesa.json()["tipo"], "DESPESA")
+
+    def test_tipo_invalido_retorna_422(self):
+        self.assertEqual(self.cliente.post("/catalogo/categorias", json={"nome": "X", "tipo": "OUTRO"}).status_code, 422)
 
     def test_valor_negativo_retorna_422(self):
         resposta = self.cliente.post("/catalogo/produtos", json={"nome": "Z", "valor_centavos": -5, "id_categoria": 1})
