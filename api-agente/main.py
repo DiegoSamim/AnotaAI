@@ -124,7 +124,7 @@ async def comando_por_audio(audio: UploadFile = File(...)):
         logger.warning("[AUDIO] recusado: arquivo vazio")
         raise HTTPException(status_code=422, detail="O áudio está vazio. Grave e envie novamente.")
 
-    logger.info("[TRANSCRICAO] iniciando (modelo=%s)", os.getenv("WHISPER_MODEL", "small"))
+    logger.info("[TRANSCRICAO] iniciando (modelo=%s)", os.getenv("WHISPER_MODEL", "large-v3"))
     inicio = time.perf_counter()
     try:
         texto = await transcrever(conteudo, await asyncio.to_thread(_vocabulario))

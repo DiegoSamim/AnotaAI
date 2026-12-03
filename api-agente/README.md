@@ -36,7 +36,7 @@ Inicie e configure os serviços conforme [o guia do n8n](../n8n/README.md). Ajus
 
 `POST /comandos/executar` recebe uma interpretação já feita (`{"acao","itens","pergunta","forma_pagamento","pago","transcricao"}`) e a executa sem chamar o Gemini de novo: pedido é gravado no SQLite (422 se um item não estiver no cardápio), reposição é enviada ao n8n. Rejeita `pedir_esclarecimento` com 422. O frontend usa `/interpretar` e depois `/executar`, para mostrar cada etapa da timeline quando ela termina de verdade.
 
-`POST /comandos/audio` recebe um arquivo de áudio (multipart, campo `audio`), transcreve com `faster-whisper` local, interpreta e executa. Devolve `{"transcricao": "...", "resultado": {...}}`. Variáveis em `.env.example`: `WHISPER_MODEL` (tamanho do modelo), `WHISPER_COMPUTE`, `WHISPER_PROMPT` (opcional; sem ele, as palavras vêm do catálogo) e `MAX_AUDIO_BYTES`.
+`POST /comandos/audio` recebe um arquivo de áudio (multipart, campo `audio`), transcreve com `faster-whisper` local, interpreta e executa. Devolve `{"transcricao": "...", "resultado": {...}}`. Variáveis em `.env.example`: `WHISPER_MODEL` (tamanho do modelo; padrão `large-v3`, o mais preciso e o mais lento), `WHISPER_COMPUTE`, `WHISPER_PROMPT` (opcional; sem ele, as palavras vêm do catálogo) e `MAX_AUDIO_BYTES`.
 
 ```sh
 curl -X POST http://127.0.0.1:8000/comandos/audio -F 'audio=@pedido.ogg'

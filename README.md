@@ -85,7 +85,7 @@ Papel da IA: **interpretar** (classificar e extrair dados). Papel da automação
 | Camada | Tecnologia |
 | --- | --- |
 | Interface | React 19, Vite |
-| Voz para texto | Whisper Small no navegador (Transformers.js) e na API (`faster-whisper`, para o Telegram) |
+| Voz para texto | Whisper Small no navegador (Transformers.js) e Whisper large-v3 na API (`faster-whisper`, para o Telegram) |
 | Canal de áudio | Telegram Bot API, consultada pelo n8n |
 | API | Python 3.12, FastAPI, Pydantic, httpx |
 | Banco de dados | SQLite (catálogo e pedidos), em volume Docker |
@@ -238,7 +238,7 @@ cp .env.example .env        # abra o .env e preencha GEMINI_API_KEY
 docker compose up --build
 ```
 
-A primeira vez demora alguns minutos, porque o build baixa os modelos Whisper (cerca de 250 MB para a tela e 500 MB para a API; a imagem da API fica com uns 1,8 GB). Depois, o n8n se configura sozinho: cria a conta local e a credencial de e-mail e publica os fluxos. Aguarde a mensagem `[anotaai] Importando o workflow anotaai-pedidos...` nos logs. A API cria o banco com um cardápio de exemplo.
+A primeira vez demora alguns minutos, porque o build baixa os modelos Whisper (cerca de 250 MB para a tela e 3 GB para a API, que usa o Whisper large-v3; a imagem da API ocupa uns 7 GB em disco). Depois, o n8n se configura sozinho: cria a conta local e a credencial de e-mail e publica os fluxos. Aguarde a mensagem `[anotaai] Importando o workflow anotaai-pedidos...` nos logs. A API cria o banco com um cardápio de exemplo.
 
 | Serviço | Endereço |
 | --- | --- |
@@ -295,7 +295,7 @@ cd frontend
 npm ci && npm run prepare:model && npm run dev
 ```
 
-O endpoint de áudio baixa o modelo Whisper na primeira transcrição. Para escolher o tamanho, use `WHISPER_MODEL` (`tiny`, `base`, `small`, `medium`) no `api-agente/.env`. Modelos menores são mais rápidos e menos precisos. `WHISPER_PROMPT` lista as palavras do cardápio para melhorar o reconhecimento (por exemplo, "x-búrguer").
+A API transcreve com o Whisper **large-v3**, o mais preciso, escolhido de propósito: o pedido precisa sair certo, e esperar alguns segundos é aceitável. Para trocar o tamanho, use `WHISPER_MODEL` (`tiny`, `base`, `small`, `medium`, `large-v3`) no `api-agente/.env`; no Docker, o modelo vem embutido na imagem, e o tamanho muda com `docker compose build --build-arg WHISPER_SIZE=small api`. Modelos menores são mais rápidos e menos precisos. `WHISPER_PROMPT` lista as palavras do cardápio para melhorar o reconhecimento (por exemplo, "x-búrguer").
 
 Testes da API: `cd api-agente && python -m unittest tests.test_execucao tests.test_audio`.
 
@@ -376,7 +376,7 @@ Verificado em ambiente Docker limpo: pedido, reposição (e-mail recebido no Mai
 - Não há controle de estoque: a reposição é só um aviso por e-mail.
 - O Telegram é consultado a cada 45 s, então a resposta pode demorar até esse tempo. Com um túnel HTTPS, o Telegram Trigger do n8n entregaria na hora.
 - O workflow do Telegram lê o token do ambiente do n8n (`N8N_BLOCK_ENV_ACCESS_IN_NODE=false`). Em um servidor compartilhado, use uma credencial do n8n.
-- A transcrição na API usa CPU (2 a 4 s por áudio curto) e exige cerca de 1 GB de memória.
+- A transcrição na API usa CPU e o modelo large-v3: cerca de 9 a 11 s por áudio de 4 a 6 s (o `small` levava 1,7 s), uns 3 GB de memória e de 7 a 12 s extras na primeira transcrição, para carregar o modelo. Medido em uma máquina de 16 núcleos; o Docker precisa de pelo menos 6 GB de memória.
 - O Whisper no navegador exige Chrome ou Edge atuais e `localhost` ou HTTPS.
 
 ### Próximos passos

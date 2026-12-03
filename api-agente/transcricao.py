@@ -21,7 +21,7 @@ def _carregar_modelo():
             from faster_whisper import WhisperModel
 
             _modelo = WhisperModel(
-                os.getenv("WHISPER_MODEL", "small"),
+                os.getenv("WHISPER_MODEL", "large-v3"),
                 device="cpu",
                 compute_type=os.getenv("WHISPER_COMPUTE", "int8"),
                 download_root=os.getenv("WHISPER_DIR") or None,
@@ -33,7 +33,7 @@ def _transcrever(audio: bytes, vocabulario: str | None) -> str:
     modelo = _carregar_modelo()
     try:
         segmentos, _ = modelo.transcribe(
-            io.BytesIO(audio), language="pt", vad_filter=True, beam_size=3,
+            io.BytesIO(audio), language="pt", vad_filter=True, beam_size=5,
             initial_prompt=os.getenv("WHISPER_PROMPT") or vocabulario or PROMPT_PADRAO,
         )
         return " ".join(segmento.text.strip() for segmento in segmentos).strip()

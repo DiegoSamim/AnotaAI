@@ -6,8 +6,9 @@ WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
-# Embute o modelo Whisper (cerca de 500 MB) para a primeira transcrição não precisar baixar nada.
-ARG WHISPER_SIZE=small
+# Embute o modelo Whisper large-v3 (cerca de 3 GB) para a primeira transcrição não precisar baixar nada.
+# Para uma imagem menor e mais rápida: docker compose build --build-arg WHISPER_SIZE=small api
+ARG WHISPER_SIZE=large-v3
 ENV WHISPER_MODEL=/models/${WHISPER_SIZE}
 COPY baixar_modelo.py .
 RUN python baixar_modelo.py ${WHISPER_SIZE} ${WHISPER_MODEL}
