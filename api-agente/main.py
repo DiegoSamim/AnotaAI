@@ -1,4 +1,5 @@
 import asyncio
+import contextlib
 import logging
 import os
 import sqlite3
@@ -17,6 +18,7 @@ from pydantic import ValidationError
 import pedidos
 from catalogo import catalogo_para_prompt, vocabulario_para_whisper
 from db import conexao
+import sync
 from rotas import router
 from schemas import ComandoAudio, Entrada, Execucao, Executado, Interpretacao, Resposta
 from transcricao import AudioInvalido, transcrever
@@ -25,8 +27,25 @@ load_dotenv(Path(__file__).with_name(".env"))
 PROMPT = Path(__file__).with_name("prompt.txt").read_text(encoding="utf-8")
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 logger = logging.getLogger(__name__)
-app = FastAPI(title="AnotaAI", version="0.2.0")
+@contextlib.asynccontextmanager
+async def ciclo_de_vida(_app):
+    """Liga a cópia para o Supabase (se configurado) enquanto a API estiver no ar."""
+    tarefa = None
+    if sync.ativo():
+        tarefa = asyncio.create_task(sync.laco())
+    else:
+        await asyncio.to_thread(sync.descartar_fila)
+        logger.info("[SYNC] desligado: defina SUPABASE_URL e SUPABASE_SECRET_KEY para copiar o banco ao Supabase")
+    yield
+    if tarefa:
+        tarefa.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await tarefa
+
+
+app = FastAPI(title="AnotaAI", version="0.3.0", lifespan=ciclo_de_vida)
 app.include_router(router)
+app.include_router(sync.router)
 
 
 def _catalogo_texto() -> str:

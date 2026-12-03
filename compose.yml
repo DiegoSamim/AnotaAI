@@ -10,6 +10,8 @@ services:
 
   api:
     build: ./api-agente
+    # Roda com o seu usuário para gravar o banco em ./dados (HOST_UID e HOST_GID, se não forem 1000).
+    user: "${HOST_UID:-1000}:${HOST_GID:-1000}"
     environment:
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}
       GEMINI_MODEL: ${GEMINI_MODEL:-gemini-3.5-flash-lite}
@@ -18,9 +20,13 @@ services:
       # Vazio: o vocabulário do Whisper vem dos produtos do catálogo.
       WHISPER_PROMPT: "${WHISPER_PROMPT:-}"
       DB_PATH: /data/anotaai.db
+      # Backup online no Supabase (opcional). Vazio = desligado.
+      SUPABASE_URL: ${SUPABASE_URL:-}
+      SUPABASE_SECRET_KEY: ${SUPABASE_SECRET_KEY:-}
+      SYNC_INTERVALO: ${SYNC_INTERVALO:-10}
       N8N_WEBHOOK_URL: http://n8n:5678/webhook/anotaai
     volumes:
-      - api_data:/data
+      - ./dados:/data
     ports:
       - "127.0.0.1:${API_PORT:-8000}:8000"
     depends_on:
@@ -63,4 +69,3 @@ services:
 
 volumes:
   n8n_data:
-  api_data:

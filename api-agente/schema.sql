@@ -54,3 +54,45 @@ SELECT id_pedido,
        MAX(status_pagamento)      AS status_pagamento
 FROM pedidos
 GROUP BY id_pedido;
+
+-- Fila de sincronização com o Supabase (backup online). Os gatilhos anotam toda alteração,
+-- inclusive as feitas por fora da API (DBeaver), e sync.py envia a fila em segundo plano.
+CREATE TABLE IF NOT EXISTS sync_pendente (
+    id        INTEGER PRIMARY KEY,
+    tabela    TEXT NOT NULL,
+    chave     INTEGER NOT NULL,
+    operacao  TEXT NOT NULL CHECK (operacao IN ('upsert', 'delete'))
+);
+
+CREATE TABLE IF NOT EXISTS sync_estado (
+    chave TEXT PRIMARY KEY,
+    valor TEXT
+);
+
+CREATE TRIGGER IF NOT EXISTS sync_categorias_ins AFTER INSERT ON categorias
+BEGIN INSERT INTO sync_pendente (tabela, chave, operacao) VALUES ('categorias', NEW.id_categoria, 'upsert'); END;
+CREATE TRIGGER IF NOT EXISTS sync_categorias_upd AFTER UPDATE ON categorias
+BEGIN INSERT INTO sync_pendente (tabela, chave, operacao) VALUES ('categorias', NEW.id_categoria, 'upsert'); END;
+CREATE TRIGGER IF NOT EXISTS sync_categorias_del AFTER DELETE ON categorias
+BEGIN INSERT INTO sync_pendente (tabela, chave, operacao) VALUES ('categorias', OLD.id_categoria, 'delete'); END;
+
+CREATE TRIGGER IF NOT EXISTS sync_produtos_ins AFTER INSERT ON produtos
+BEGIN INSERT INTO sync_pendente (tabela, chave, operacao) VALUES ('produtos', NEW.id_produto, 'upsert'); END;
+CREATE TRIGGER IF NOT EXISTS sync_produtos_upd AFTER UPDATE ON produtos
+BEGIN INSERT INTO sync_pendente (tabela, chave, operacao) VALUES ('produtos', NEW.id_produto, 'upsert'); END;
+CREATE TRIGGER IF NOT EXISTS sync_produtos_del AFTER DELETE ON produtos
+BEGIN INSERT INTO sync_pendente (tabela, chave, operacao) VALUES ('produtos', OLD.id_produto, 'delete'); END;
+
+CREATE TRIGGER IF NOT EXISTS sync_apelidos_ins AFTER INSERT ON produto_apelidos
+BEGIN INSERT INTO sync_pendente (tabela, chave, operacao) VALUES ('produto_apelidos', NEW.id_apelido, 'upsert'); END;
+CREATE TRIGGER IF NOT EXISTS sync_apelidos_upd AFTER UPDATE ON produto_apelidos
+BEGIN INSERT INTO sync_pendente (tabela, chave, operacao) VALUES ('produto_apelidos', NEW.id_apelido, 'upsert'); END;
+CREATE TRIGGER IF NOT EXISTS sync_apelidos_del AFTER DELETE ON produto_apelidos
+BEGIN INSERT INTO sync_pendente (tabela, chave, operacao) VALUES ('produto_apelidos', OLD.id_apelido, 'delete'); END;
+
+CREATE TRIGGER IF NOT EXISTS sync_pedidos_ins AFTER INSERT ON pedidos
+BEGIN INSERT INTO sync_pendente (tabela, chave, operacao) VALUES ('pedidos', NEW.id, 'upsert'); END;
+CREATE TRIGGER IF NOT EXISTS sync_pedidos_upd AFTER UPDATE ON pedidos
+BEGIN INSERT INTO sync_pendente (tabela, chave, operacao) VALUES ('pedidos', NEW.id, 'upsert'); END;
+CREATE TRIGGER IF NOT EXISTS sync_pedidos_del AFTER DELETE ON pedidos
+BEGIN INSERT INTO sync_pendente (tabela, chave, operacao) VALUES ('pedidos', OLD.id, 'delete'); END;

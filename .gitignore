@@ -5,3 +5,9 @@
 *.db
 *.db-shm
 *.db-wal
+*.db-journal
+dados/*
+!dados/.gitkeep
+
+# Configuração local do MCP (traz o id do projeto Supabase)
+.mcp.json

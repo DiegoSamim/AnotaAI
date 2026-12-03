@@ -145,7 +145,7 @@ Cada item também leva o `id_produto` do catálogo, que a API preenche ou confer
 
 ### Banco de dados (SQLite)
 
-O arquivo fica em `DB_PATH` (no Docker, o volume `api_data`, que sobrevive a `docker compose down`). Na primeira execução a API cria as tabelas e um cardápio de exemplo ([`api-agente/seed.py`](api-agente/seed.py)). Valores em **centavos inteiros**.
+O arquivo fica em `DB_PATH` (no Docker, `./dados/anotaai.db` na pasta do projeto, que sobrevive a `docker compose down`; dá para abri-lo direto no DBeaver). Na primeira execução a API cria as tabelas e um cardápio de exemplo ([`api-agente/seed.py`](api-agente/seed.py)). Valores em **centavos inteiros**.
 
 ```mermaid
 erDiagram
@@ -185,6 +185,16 @@ erDiagram
 - O vocabulário que orienta o Whisper (`initial_prompt`) também vem dos nomes do catálogo.
 - `transcricao` guarda o que foi ouvido, para auditoria.
 
+### Backup online no Supabase (opcional)
+
+O SQLite continua sendo o banco principal. Com `SUPABASE_URL` e `SUPABASE_SECRET_KEY` no `.env`, a API copia tudo para um projeto Supabase, como backup fora da máquina.
+
+- **Como funciona:** gatilhos do SQLite anotam cada alteração numa fila (`sync_pendente`), inclusive as feitas por fora da API, como no DBeaver. Uma tarefa em segundo plano envia a fila a cada 10 s (`SYNC_INTERVALO`) por upsert, então repetir não duplica.
+- **Se o Supabase cair:** a gravação local **não falha**. A fila fica guardada e é reenviada na próxima tentativa.
+- **Preparo:** rode [`api-agente/supabase.sql`](api-agente/supabase.sql) no SQL Editor do projeto, uma vez. As tabelas são as mesmas do SQLite, com RLS ligado e sem política: só a API, com a chave secreta, acessa. A chave nunca vai para a tela.
+- **Sem credenciais** a sincronização fica desligada e nada muda.
+- **Limite:** é uma cópia de um sentido (SQLite para Supabase). Alterar direto no Supabase não volta ao SQLite.
+
 ### Endpoints da API
 
 | Método e rota | Função |
@@ -199,6 +209,8 @@ erDiagram
 | `GET /pedidos?de=&ate=&status=` | Resumo dos pedidos (total, itens, pagamento). |
 | `GET /pedidos/{id_pedido}` | Itens e valores de um pedido. |
 | `PATCH /pedidos/{id_pedido}/pagamento` | Marca forma e status do pagamento (`pendente`, `pago`, `cancelado`). |
+| `GET /sincronizacao` | Situação do backup: pendências, última sincronização e último erro. |
+| `POST /sincronizacao/executar`, `POST /sincronizacao/completa` | Envia a fila agora, ou reenvia o banco inteiro. |
 | `GET /docs` | Documentação interativa (Swagger). |
 
 ### Erros e segurança do fluxo
@@ -364,7 +376,8 @@ Webhook → Escolher ação → (Enviar reposição → Confirmar reposição) o
 - [x] Interface minimalista com a atendente, botão de gravar no balão e linha do tempo ligada ao fluxo real.
 - [x] Docker Compose com interface, API, n8n e Mailpit. O n8n se configura sozinho.
 - [x] Entrada por **nota de voz no Telegram**: o n8n baixa o áudio, a API transcreve com Whisper local e o bot responde com o resultado.
-- [x] Testes automatizados da API (41 testes).
+- [x] Backup online no Supabase, com fila local e reenvio automático.
+- [x] Testes automatizados da API (52 testes).
 
 Verificado em ambiente Docker limpo: pedido, reposição (e-mail recebido no Mailpit), ação desconhecida (400) e esclarecimento rejeitado na execução (422). O caminho do Telegram foi testado com uma nota de voz real e devolveu "Pedido registrado" com os itens corretos. Reposição e esclarecimento pelo Telegram foram testados apenas com áudio sintético na API, não pelo bot.
 

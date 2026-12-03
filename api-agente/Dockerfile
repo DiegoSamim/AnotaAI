@@ -13,7 +13,7 @@ ENV WHISPER_MODEL=/models/${WHISPER_SIZE}
 COPY baixar_modelo.py .
 RUN python baixar_modelo.py ${WHISPER_SIZE} ${WHISPER_MODEL}
 
-COPY main.py rotas.py schemas.py catalogo.py pedidos.py db.py seed.py schema.sql transcricao.py prompt.txt ./
+COPY main.py rotas.py sync.py schemas.py catalogo.py pedidos.py db.py seed.py schema.sql transcricao.py prompt.txt ./
 
 # Banco SQLite em /data. Monte um volume nesse caminho para os pedidos sobreviverem ao container.
 ENV DB_PATH=/data/anotaai.db
