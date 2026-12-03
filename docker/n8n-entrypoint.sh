@@ -4,6 +4,7 @@
 set -eu
 
 MARCA=/home/node/.n8n/.anotaai-configurado
+MARCA_CREDENCIAL=/home/node/.n8n/.anotaai-credencial
 MARCA_ACAO=/home/node/.n8n/.anotaai-acao
 MARCA_TELEGRAM=/home/node/.n8n/.anotaai-telegram
 URL=http://127.0.0.1:5678
@@ -54,11 +55,25 @@ sincronizar() {
   soma=$(md5sum "$arquivo" | cut -d' ' -f1)
   if [ "$(cat "$marca" 2>/dev/null || true)" != "$soma" ]; then
     echo "[anotaai] Importando o workflow $id..."
-    n8n import:workflow --input="$arquivo"
-    n8n publish:workflow --id="$id"
-    echo "$soma" > "$marca"
+    # Se falhar (por exemplo, outro workflow já usa o mesmo webhook), avisa e segue: o n8n
+    # precisa subir de qualquer forma. A soma só é guardada no sucesso, então tenta de novo.
+    if n8n import:workflow --input="$arquivo" && n8n publish:workflow --id="$id"; then
+      echo "$soma" > "$marca"
+    else
+      echo "[anotaai] Aviso: não foi possível publicar $id. Confira se há outro workflow ativo usando o mesmo webhook." >&2
+    fi
   fi
 }
+
+# A credencial SMTP local (Mailpit) é criada na primeira execução. Instâncias que já existiam
+# antes não a têm, e sem ela o workflow de reposição não consegue ser publicado.
+if [ ! -f "$MARCA_CREDENCIAL" ]; then
+  if n8n import:credentials --input=/setup/credenciais.json; then
+    touch "$MARCA_CREDENCIAL"
+  else
+    echo "[anotaai] Aviso: não foi possível importar a credencial SMTP local." >&2
+  fi
+fi
 
 # Reposição por e-mail. O pedido não passa mais pelo n8n: a API grava no próprio banco.
 sincronizar /workflow/anotaai.json anotaai-pedidos "$MARCA_ACAO"
