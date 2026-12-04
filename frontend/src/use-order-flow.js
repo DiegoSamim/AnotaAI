@@ -1,6 +1,16 @@
 import { useEffect, useState } from "react";
 
-const idle = { agent: "pending", automation: "pending", result: null, error: "", uncertain: false };
+// Etapas: transcrição (use-dictation) -> agente (cria o rascunho) -> confirmação (a pessoa) -> automação (grava ou envia).
+const idle = {
+  agent: "pending",
+  confirmation: "pending",
+  automation: "pending",
+  draft: null,
+  result: null,
+  error: "",
+  uncertain: false,
+  busy: false,
+};
 
 async function post(path, body, signal) {
   const response = await fetch(`/api${path}`, {
@@ -10,7 +20,7 @@ async function post(path, body, signal) {
     signal,
   });
   const data = await response.json().catch(() => null);
-  if (!response.ok) throw { detail: data?.detail };
+  if (!response.ok) throw { detail: data?.detail, status: response.status };
   return data;
 }
 
@@ -24,6 +34,7 @@ export function useOrderFlow(state, transcript) {
   const [flow, setFlow] = useState(idle);
   const [attempt, setAttempt] = useState(0);
 
+  // Texto pronto: a API interpreta, confere o catálogo e devolve um rascunho. Nada é gravado aqui.
   useEffect(() => {
     if (state !== "complete" || !transcript) {
       setFlow(idle);
@@ -31,37 +42,78 @@ export function useOrderFlow(state, transcript) {
     }
 
     const controller = new AbortController();
-    let stage = "agent";
     setFlow({ ...idle, agent: "active" });
 
-    (async () => {
-      const interpretation = await post("/comandos/interpretar", { transcricao: transcript }, controller.signal);
-      if (interpretation.status === "precisa_esclarecimento") {
-        setFlow({ ...idle, agent: "done", automation: "skipped", result: interpretation });
-        return;
-      }
-
-      stage = "automation";
-      setFlow({ ...idle, agent: "done", automation: "active", result: interpretation });
-      const { acao, itens, pergunta, forma_pagamento, pago } = interpretation;
-      const executed = await post(
-        "/comandos/executar",
-        { acao, itens, pergunta, forma_pagamento, pago, transcricao: transcript },
-        controller.signal,
-      );
-      setFlow({ ...idle, agent: "done", automation: "done", result: executed });
-    })().catch((error) => {
-      if (error.name === "AbortError") return;
-      const detail = error.detail;
-      const uncertain = stage === "automation" && typeof detail === "object" && detail !== null && Boolean(detail.comando_id);
-      const message = uncertain
-        ? `${detail.message} Referência: ${detail.comando_id}. Confira o histórico do n8n antes de gravar novamente.`
-        : messageFor(error);
-      setFlow((current) => ({ ...current, [stage]: "error", error: message, uncertain }));
-    });
+    post("/rascunhos", { transcricao: transcript, canal: "web" }, controller.signal)
+      .then((resposta) => {
+        if (resposta.status === "precisa_esclarecimento") {
+          setFlow({ ...idle, agent: "done", confirmation: "skipped", automation: "skipped", result: resposta });
+        } else {
+          setFlow({ ...idle, agent: "done", confirmation: "active", draft: resposta });
+        }
+      })
+      .catch((error) => {
+        if (error.name === "AbortError") return;
+        setFlow({ ...idle, agent: "error", error: messageFor(error) });
+      });
 
     return () => controller.abort();
   }, [state, transcript, attempt]);
 
-  return { ...flow, retry: () => setAttempt((value) => value + 1) };
+  const draftId = flow.draft?.id;
+
+  // Escolhe uma opção da dúvida (idProduto) ou tira o item (idProduto nulo).
+  async function answer(indice, idProduto) {
+    setFlow((f) => ({ ...f, busy: true, error: "" }));
+    try {
+      const draft = await post(`/rascunhos/${draftId}/responder`, { indice, id_produto: idProduto });
+      const cancelled = draft.estado === "cancelado";
+      setFlow((f) => ({
+        ...f,
+        busy: false,
+        draft,
+        confirmation: cancelled ? "skipped" : "active",
+        automation: cancelled ? "skipped" : "pending",
+      }));
+    } catch (error) {
+      setFlow((f) => ({ ...f, busy: false, error: messageFor(error) }));
+    }
+  }
+
+  async function confirm() {
+    setFlow((f) => ({ ...f, busy: true, error: "", confirmation: "done", automation: "active" }));
+    try {
+      const resposta = await post(`/rascunhos/${draftId}/confirmar`, {});
+      if (resposta.status === "executado") {
+        setFlow((f) => ({ ...f, busy: false, automation: "done", result: resposta, draft: { ...f.draft, estado: "confirmado" } }));
+      } else {
+        // O valor mudou desde o resumo: mostra o novo e pede para confirmar de novo.
+        setFlow((f) => ({ ...f, busy: false, confirmation: "active", automation: "pending", draft: resposta }));
+      }
+    } catch (error) {
+      const detail = error.detail;
+      const uncertain = typeof detail === "object" && detail !== null && Boolean(detail.comando_id);
+      if (uncertain) {
+        const message = `${detail.message} Referência: ${detail.comando_id}. Confira o histórico do n8n antes de enviar novamente.`;
+        setFlow((f) => ({ ...f, busy: false, automation: "error", error: message, uncertain: true }));
+      } else if (error.status === 410) {
+        setFlow((f) => ({ ...f, busy: false, confirmation: "error", automation: "skipped", error: messageFor(error), draft: { ...f.draft, estado: "expirado" } }));
+      } else {
+        // O pedido não foi gravado: dá para confirmar de novo.
+        setFlow((f) => ({ ...f, busy: false, confirmation: "active", automation: "pending", error: messageFor(error) }));
+      }
+    }
+  }
+
+  async function cancel() {
+    setFlow((f) => ({ ...f, busy: true, error: "" }));
+    try {
+      const draft = await post(`/rascunhos/${draftId}/cancelar`, {});
+      setFlow((f) => ({ ...f, busy: false, draft, confirmation: "skipped", automation: "skipped" }));
+    } catch (error) {
+      setFlow((f) => ({ ...f, busy: false, error: messageFor(error) }));
+    }
+  }
+
+  return { ...flow, retry: () => setAttempt((value) => value + 1), answer, confirm, cancel };
 }

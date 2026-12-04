@@ -11,35 +11,63 @@ function money(cents) {
   return (cents / 100).toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
 }
 
-function payment({ status_pagamento, forma_pagamento }) {
-  if (status_pagamento === "pago") return forma_pagamento ? `pago (${forma_pagamento})` : "pago";
+function payment({ status_pagamento, forma_pagamento, pago }) {
+  if (status_pagamento === "pago" || pago) return forma_pagamento ? `pago (${forma_pagamento})` : "pago";
   return "pagamento pendente";
 }
 
-function badge({ state, agent, automation, result }) {
+function badge({ state, agent, confirmation, automation, result, draft }) {
   if (state === "listening") return { text: "Gravando…", tone: "active" };
   if (dictating.includes(state)) return { text: "Preparando…", tone: "active" };
-  if (agent === "error" || automation === "error" || state === "error") return { text: "Erro", tone: "error" };
+  if (agent === "error" || automation === "error" || confirmation === "error" || state === "error") return { text: "Erro", tone: "error" };
   if (automation === "done") return result.acao === "registrar_pedido" ? { text: "Salvo", tone: "done" } : { text: "Enviado", tone: "done" };
-  if (automation === "skipped") return { text: "Precisa de esclarecimento", tone: "warn" };
+  if (draft?.estado === "cancelado") return { text: "Cancelado", tone: "warn" };
+  if (confirmation === "active") {
+    return draft?.estado === "aguardando_resposta" ? { text: "Preciso de uma ajuda", tone: "warn" } : { text: "Aguardando confirmação", tone: "warn" };
+  }
+  if (confirmation === "skipped" && result) return { text: "Precisa de esclarecimento", tone: "warn" };
   if (agent === "active" || automation === "active") return { text: "Processando…", tone: "active" };
   return null;
 }
 
-function steps({ state, agent, automation, result }) {
+function steps({ state, agent, confirmation, automation, result, draft }) {
   const transcription = state === "complete" ? "done" : state === "error" ? "error" : dictating.includes(state) ? "active" : "pending";
   const done = result?.acao === "registrar_pedido" ? "Pedido salvo" : result?.acao === "enviar_reposicao" ? "Reposição enviada" : undefined;
+  const waiting = confirmation === "active" ? (draft?.estado === "aguardando_resposta" ? "Esclareça o item" : "Aguardando você") : undefined;
   return [
     { label: "Transcrição", state: transcription },
     { label: "Agente", state: agent },
+    { label: "Confirmação", state: confirmation, detail: waiting ?? (confirmation === "done" ? "Confirmado" : undefined) },
     { label: "Automação", state: automation, detail: automation === "done" ? done : undefined },
   ];
 }
 
-export function RecordCard({ state, transcript, flow, onRetry, onRecordAgain }) {
-  const { result, error, uncertain } = flow;
+function DraftItems({ draft }) {
+  const order = draft.acao === "registrar_pedido";
+  return (
+    <>
+      <ul className="items">
+        {draft.itens.map((item, index) => (
+          <li key={index}>
+            <span>{order ? `${item.quantidade}x ` : ""}{item.nome}</span>
+            <span className="qty">{item.valor_total_centavos != null ? money(item.valor_total_centavos) : order ? "?" : quantity(item)}</span>
+          </li>
+        ))}
+      </ul>
+      {order && draft.total_centavos != null && <p className="total">Total {money(draft.total_centavos)} · {payment(draft)}</p>}
+    </>
+  );
+}
+
+export function RecordCard({ state, transcript, flow, onRetry, onRecordAgain, onAnswer, onConfirm, onCancel }) {
+  const { result, draft, error, uncertain, busy } = flow;
   const tag = badge({ state, ...flow });
-  const clarifying = flow.automation === "skipped";
+  const clarifying = flow.confirmation === "skipped" && result?.status === "precisa_esclarecimento";
+  const asking = flow.confirmation === "active" && draft?.estado === "aguardando_resposta";
+  const confirming = flow.confirmation === "active" && draft?.estado === "aguardando_confirmacao";
+  const cancelled = draft?.estado === "cancelado";
+  const expired = flow.confirmation === "error" && draft?.estado === "expirado";
+  const doubt = asking ? draft.duvidas[0] : null;
 
   return (
     <section className="record-card" aria-labelledby="record-title">
@@ -64,6 +92,48 @@ export function RecordCard({ state, transcript, flow, onRetry, onRecordAgain }) 
           <div className="clarify" role="status">
             <h3>Precisa de esclarecimento</h3>
             <p>{result.pergunta}</p>
+            <button type="button" className="text-button" onClick={onRecordAgain}>Gravar de novo</button>
+          </div>
+        </div>
+      )}
+
+      {draft && (asking || confirming) && (
+        <div className="record-section" aria-live="polite">
+          <h3>{asking ? "Preciso de uma ajuda" : draft.acao === "registrar_pedido" ? "Confira o pedido" : "Confira a reposição"}</h3>
+          {draft.aviso && <p className="notice" role="status">{draft.aviso}</p>}
+          <DraftItems draft={draft} />
+
+          {doubt && (
+            <div className="clarify" role="group" aria-label="Dúvida sobre um item">
+              <h3>{doubt.pergunta}</h3>
+              <div className="options">
+                {doubt.opcoes.map((option) => (
+                  <button key={option.id_produto} type="button" className="option" disabled={busy} onClick={() => onAnswer(doubt.indice, option.id_produto)}>
+                    <span>{option.rotulo}</span>
+                    {option.valor_centavos != null && <span className="qty">{money(option.valor_centavos)}</span>}
+                  </button>
+                ))}
+              </div>
+              <button type="button" className="text-button" disabled={busy} onClick={() => onAnswer(doubt.indice, null)}>Tirar este item</button>
+            </div>
+          )}
+
+          <div className="actions">
+            {confirming && (
+              <button type="button" className="primary-action" disabled={busy} onClick={onConfirm}>
+                {draft.acao === "registrar_pedido" ? "Confirmar pedido" : "Confirmar envio"}
+              </button>
+            )}
+            <button type="button" className="secondary-action" disabled={busy} onClick={onCancel}>Cancelar</button>
+          </div>
+        </div>
+      )}
+
+      {cancelled && (
+        <div className="record-section">
+          <div className="clarify" role="status">
+            <h3>Cancelado</h3>
+            <p>Nada foi registrado.</p>
             <button type="button" className="text-button" onClick={onRecordAgain}>Gravar de novo</button>
           </div>
         </div>
@@ -94,11 +164,17 @@ export function RecordCard({ state, transcript, flow, onRetry, onRecordAgain }) 
         </div>
       )}
 
+      {expired && (
+        <div className="record-section">
+          <button type="button" className="text-button" onClick={onRecordAgain}>Gravar de novo</button>
+        </div>
+      )}
+
       {error && (
         <div className="record-section">
           <div className="problem" role="alert">
             <p>{error}</p>
-            {!uncertain && <button type="button" className="text-button" onClick={onRetry}>Tentar novamente</button>}
+            {flow.agent === "error" && !uncertain && <button type="button" className="text-button" onClick={onRetry}>Tentar novamente</button>}
           </div>
         </div>
       )}
