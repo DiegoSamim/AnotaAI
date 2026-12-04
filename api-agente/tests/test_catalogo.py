@@ -54,6 +54,34 @@ class CatalogoTests(BancoTestCase):
             self.assertIsNone(catalogo.resolver_produto(con, "frango com queijo"))
             self.assertEqual(catalogo.resolver_produto(con, "frango com ovo e queijo")["valor_centavos"], 1500)
 
+    def test_candidatos_para_o_que_serve_a_dois_produtos(self):
+        with conexao() as con:
+            categoria = con.execute("SELECT id_categoria FROM categorias WHERE nome = 'Bebidas'").fetchone()[0]
+            for nome in ("Suco de Teste 400mL", "Suco de Teste 500mL", "Suco de Teste com Cenoura 500mL"):
+                con.execute("INSERT INTO produtos (nome, valor_centavos, id_categoria) VALUES (?, 1000, ?)", (nome, categoria))
+            self.assertEqual([p["nome"] for p in catalogo.candidatos(con, "suco de teste")], ["Suco de Teste 400mL", "Suco de Teste 500mL"])
+
+    def test_candidatos_com_um_so_no_topo_completa_com_o_nivel_seguinte(self):
+        with conexao() as con:
+            categoria = con.execute("SELECT id_categoria FROM categorias WHERE nome = 'Lanches'").fetchone()[0]
+            for nome in ("Tapioca de Coco com Nutella", "Tapioca de Coco com Banana e Nutella", "Tapioca de Coco com Doce de Leite"):
+                con.execute("INSERT INTO produtos (nome, valor_centavos, id_categoria) VALUES (?, 1300, ?)", (nome, categoria))
+            nomes = [p["nome"] for p in catalogo.candidatos(con, "tapioca de coco")]
+        self.assertEqual(len(nomes), 3)
+        self.assertEqual(nomes[0], "Tapioca de Coco com Nutella")
+
+    def test_candidatos_quando_a_pessoa_diz_mais_que_o_nome(self):
+        with conexao() as con:
+            categoria = con.execute("SELECT id_categoria FROM categorias WHERE nome = 'Lanches'").fetchone()[0]
+            con.execute("INSERT INTO produtos (nome, valor_centavos, id_categoria) VALUES ('Coxinha', 600, ?)", (categoria,))
+            self.assertEqual([p["nome"] for p in catalogo.candidatos(con, "coxinha de frango")], ["Coxinha"])
+
+    def test_candidatos_sem_nada_parecido_devolve_vazio_e_respeita_so_vendaveis(self):
+        with conexao() as con:
+            self.assertEqual(catalogo.candidatos(con, "kibe"), [])
+            self.assertEqual(catalogo.candidatos(con, "tomate", so_vendaveis=True), [])
+            self.assertEqual([p["nome"] for p in catalogo.candidatos(con, "tomate")], ["Tomate"])
+
     def test_produto_inativo_nao_e_resolvido(self):
         with conexao() as con:
             con.execute("UPDATE produtos SET ativo = 0 WHERE nome = 'Tapioca'")

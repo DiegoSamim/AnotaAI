@@ -11,3 +11,4 @@ dados/*
 
 # Configuração local do MCP (traz o id do projeto Supabase)
 .mcp.json
+api-agente/avaliacao_agente.json

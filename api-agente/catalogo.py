@@ -81,6 +81,77 @@ def resolver_produto(con, nome: str, variacao: str | None = None) -> dict | None
     return None
 
 
+LIGACOES = {"de", "da", "do", "das", "dos", "com", "e", "a", "o", "um", "uma", "para", "pra"}
+
+
+def _palavras_de_conteudo(texto_normalizado: str) -> set[str]:
+    return {p for p in texto_normalizado.split() if p not in LIGACOES}
+
+
+def candidatos(con, nome: str, limite: int = 4, so_vendaveis: bool = False) -> list[dict]:
+    """Produtos que podem ser o que foi dito, quando o nome sozinho não decide.
+
+    Vale o produto cujo nome ou apelido contém todas as palavras que importam do que foi dito
+    ("suco de laranja" está em "Suco de Laranja 400mL" e em "... 500mL"; "frango com queijo" está na
+    tapioca e no sanduíche). Ganham os que têm menos palavras sobrando. Sem nenhum assim, devolve os
+    de grafia parecida, para o caso de erro de digitação.
+    """
+    alvo = _palavras_de_conteudo(normalizar(nome))
+    if not alvo:
+        return []
+    sql = (
+        "SELECT p.id_produto, p.nome FROM produtos p JOIN categorias c USING (id_categoria) WHERE p.ativo = 1"
+        + (" AND c.tipo = 'VENDA'" if so_vendaveis else "")
+    )
+    produtos = {l["id_produto"]: l["nome"] for l in con.execute(sql)}
+    chaves: dict[int, list[str]] = {i: [normalizar(n)] for i, n in produtos.items()}
+    for linha in con.execute("SELECT id_produto, apelido_norm FROM produto_apelidos"):
+        if linha["id_produto"] in chaves:
+            chaves[linha["id_produto"]].append(linha["apelido_norm"])
+
+    # Palavras que sobram no produto além do que foi dito. O apelido é um caminho a mais, mas custa
+    # uma palavra, para o nome completo ("Suco de Laranja 400mL") passar na frente de um apelido
+    # de outro produto ("suco de laranja com cenoura").
+    sobras: dict[int, int] = {}
+    for id_produto, lista in chaves.items():
+        for posicao, chave in enumerate(lista):
+            palavras = _palavras_de_conteudo(chave)
+            if alvo <= palavras:
+                custo = len(palavras - alvo) + (1 if posicao else 0)
+                sobras[id_produto] = min(custo, sobras.get(id_produto, 99))
+    if sobras:
+        por_custo: dict[int, list[int]] = {}
+        for id_produto, custo in sobras.items():
+            por_custo.setdefault(custo, []).append(id_produto)
+        ids = []
+        for custo in sorted(por_custo):
+            ids += sorted(por_custo[custo], key=lambda i: produtos[i])
+            # Empate no topo é a dúvida de verdade (400mL ou 500mL). Um só no topo não prova nada:
+            # "tapioca de coco" serve para várias, então completa com o nível seguinte.
+            if len(ids) >= 2:
+                break
+    else:
+        # A pessoa falou o nome do produto e mais alguma coisa ("coxinha de frango" -> "Coxinha").
+        contidos = []
+        for id_produto, lista in chaves.items():
+            for chave in lista:
+                palavras = _palavras_de_conteudo(chave)
+                if palavras and palavras <= alvo:
+                    contidos.append((len(palavras), produtos[id_produto], id_produto))
+                    break
+        if contidos:
+            ids = [i for _, _, i in sorted(contidos, key=lambda c: (-c[0], c[1]))]
+        else:
+            por_nome = {normalizar(n): i for i, n in produtos.items()}
+            ids = [por_nome[p] for p in difflib.get_close_matches(normalizar(nome), por_nome, n=limite, cutoff=0.6)]
+    resultado = []
+    for id_produto in ids[:limite]:
+        produto = obter_produto(con, id_produto)
+        if produto:
+            resultado.append(produto)
+    return resultado
+
+
 def sugerir(con, nome: str, limite: int = 3) -> list[str]:
     vendaveis = {normalizar(l["nome"]): l["nome"] for l in con.execute(
         "SELECT p.nome FROM produtos p JOIN categorias c USING (id_categoria) WHERE p.ativo = 1 AND c.tipo = 'VENDA'"
@@ -88,20 +159,29 @@ def sugerir(con, nome: str, limite: int = 3) -> list[str]:
     return [vendaveis[n] for n in difflib.get_close_matches(normalizar(nome), vendaveis, n=limite, cutoff=0.6)]
 
 
-def catalogo_para_prompt(con) -> str:
+def catalogo_para_prompt(con, so_vendaveis: bool = False) -> str:
     """Lista que vai junto das instruções do agente: id | nome | apelidos | pedido ou insumo."""
     linhas = []
     for p in listar_produtos(con):
+        if so_vendaveis and not p["vendavel"]:
+            continue
         tipo = "pedido" if p["vendavel"] else "insumo"
         linhas.append(f"{p['id_produto']} | {p['nome']} | {', '.join(p['apelidos']) or '-'} | {tipo}")
     return "\n".join(linhas)
 
 
-def vocabulario_para_whisper(con, limite: int = 400) -> str:
-    """Nomes dos produtos ativos, para o Whisper escrever 'x-búrguer' em vez de 'xis burger'."""
-    prompt = "Pedido de lanchonete: "
+EXEMPLOS_DE_FALA = "Exemplos: Pedido, dois X-Tudo e um Café. Reposição de tomate e queijo."
+
+
+def vocabulario_para_whisper(con, limite: int = 330) -> str:
+    """Prompt do Whisper: nomes dos produtos e exemplos de como a pessoa fala.
+
+    Os nomes ajudam a escrever 'X-Tudo'. Os exemplos mantêm a palavra inicial ("Pedido", "Reposição"): com
+    uma lista de produtos sozinha, ou com a palavra solta no prompt, o Whisper às vezes a engole.
+    """
+    prompt = "Cardápio: "
     for produto in listar_produtos(con):
         if len(prompt) + len(produto["nome"]) + 2 > limite:
             break
         prompt += produto["nome"] + ", "
-    return prompt.rstrip(", ") + "."
+    return f"{prompt.rstrip(', ')}. {EXEMPLOS_DE_FALA}"

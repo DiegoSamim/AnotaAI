@@ -1,5 +1,6 @@
 import asyncio
 import contextlib
+import html
 import logging
 import os
 import sqlite3
@@ -10,17 +11,22 @@ import httpx
 from pathlib import Path
 
 from dotenv import load_dotenv
-from fastapi import FastAPI, File, HTTPException, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from google import genai
 from google.genai import errors, types
 from pydantic import ValidationError
 
+import intencao
 import pedidos
+import rascunhos
+import sync
 from catalogo import catalogo_para_prompt, vocabulario_para_whisper
 from db import conexao
-import sync
 from rotas import router
-from schemas import ComandoAudio, Entrada, Execucao, Executado, Interpretacao, Resposta
+from schemas import (
+    ComandoAudio, DonoDoRascunho, Duvida, Entrada, Execucao, Executado, Interpretacao, ItemRascunho,
+    NovoRascunho, Rascunho, Resposta, RespostaDuvida,
+)
 from transcricao import AudioInvalido, transcrever
 
 load_dotenv(Path(__file__).with_name(".env"))
@@ -48,9 +54,9 @@ app.include_router(router)
 app.include_router(sync.router)
 
 
-def _catalogo_texto() -> str:
+def _catalogo_texto(so_vendaveis: bool = False) -> str:
     with conexao() as con:
-        return catalogo_para_prompt(con)
+        return catalogo_para_prompt(con, so_vendaveis)
 
 
 def _vocabulario() -> str | None:
@@ -71,29 +77,54 @@ def _conciliar(interpretacao: Interpretacao) -> Interpretacao:
             logger.info("[CATALOGO] fora do cardápio: %s", erro.nomes)
             return pedidos.esclarecimento(erro)
 
-@app.post("/comandos/interpretar", response_model=Resposta)
-async def interpretar(entrada: Entrada):
+def _sem_entidades_html(interpretacao: Interpretacao) -> Interpretacao:
+    """O modelo às vezes devolve "caf&eacute;" em vez de "café". Desfaz isso antes de procurar o produto."""
+    for item in interpretacao.itens:
+        item.nome = html.unescape(item.nome)
+        if item.unidade:
+            item.unidade = html.unescape(item.unidade)
+    if interpretacao.pergunta:
+        interpretacao.pergunta = html.unescape(interpretacao.pergunta)
+    return interpretacao
+
+
+async def _chamar_gemini(transcricao: str, acao_forcada: str | None = None) -> Interpretacao:
+    """Pede ao Gemini a interpretação do texto e valida a resposta. Não confere o catálogo (isso vem depois).
+
+    acao_forcada vem da palavra dita no começo do áudio ("Pedido", "Reposição"). Em pedido, o catálogo
+    enviado só tem produtos de venda; em reposição vai inteiro, porque se repõe insumo e item de revenda.
+    """
     chave = os.getenv("GEMINI_API_KEY")
     if not chave:
         raise HTTPException(status_code=502, detail="O serviço de interpretação não está configurado.")
     try:
-        catalogo = await asyncio.to_thread(_catalogo_texto)
+        instrucao = PROMPT
+        if os.getenv("GEMINI_CATALOGO", "nenhum").strip().lower() == "completo":
+            catalogo = await asyncio.to_thread(_catalogo_texto, acao_forcada == "registrar_pedido")
+            instrucao += f"\n\nCatálogo (id | nome | apelidos | tipo):\n{catalogo}"
+        if acao_forcada:
+            instrucao += f"\n\nA pessoa já disse a intenção no começo do áudio: a ação é {acao_forcada}. Os itens vêm depois da palavra inicial."
         async with asyncio.timeout(30):
             async with genai.Client(api_key=chave).aio as client:
                 resposta = await client.models.generate_content(
                     model=os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite"),
-                    contents=entrada.transcricao,
+                    contents=transcricao,
                     config=types.GenerateContentConfig(
-                        system_instruction=f"{PROMPT}\n\nCatálogo (id | nome | apelidos | tipo):\n{catalogo}",
+                        system_instruction=instrucao,
                         response_mime_type="application/json",
                         response_json_schema=Interpretacao.model_json_schema(),
                         temperature=0,
                     ),
                 )
+        uso = getattr(resposta, "usage_metadata", None)
+        if uso:
+            logger.info(
+                "[GEMINI] tokens: entrada=%s saída=%s raciocínio=%s",
+                uso.prompt_token_count, uso.candidates_token_count, getattr(uso, "thoughts_token_count", None),
+            )
         if not resposta.text:
             raise ValueError("Resposta vazia.")
-        resultado = Interpretacao.model_validate_json(resposta.text)
-        resultado = await asyncio.to_thread(_conciliar, resultado)
+        return _sem_entidades_html(Interpretacao.model_validate_json(resposta.text))
     except TimeoutError:
         raise HTTPException(status_code=504, detail="O tempo de interpretação esgotou. Tente novamente.")
     except errors.ClientError as exc:
@@ -111,6 +142,15 @@ async def interpretar(entrada: Entrada):
         logger.warning("Falha na integração com IA: %s", type(exc).__name__)
         raise HTTPException(status_code=502, detail="O serviço de interpretação está indisponível.")
 
+
+@app.post("/comandos/interpretar", response_model=Resposta)
+async def interpretar(entrada: Entrada):
+    resultado = await _chamar_gemini(entrada.transcricao)
+    try:
+        resultado = await asyncio.to_thread(_conciliar, resultado)
+    except (sqlite3.Error, ValidationError) as exc:
+        logger.warning("Falha ao conferir o catálogo: %s", exc)
+        raise HTTPException(status_code=500, detail="Não foi possível ler o cardápio.")
     status = "precisa_esclarecimento" if resultado.acao == "pedir_esclarecimento" else "interpretado"
     return Resposta(**resultado.model_dump(), status=status)
 
@@ -129,7 +169,9 @@ def agente_ativo() -> bool:
 
 
 @app.post("/comandos/audio", response_model=ComandoAudio)
-async def comando_por_audio(audio: UploadFile = File(...)):
+async def comando_por_audio(
+    audio: UploadFile = File(...), chat_id: str | None = Form(None), canal: str = Form("web"),
+):
     limite = int(os.getenv("MAX_AUDIO_BYTES", 10 * 1024 * 1024))
     conteudo = await audio.read(limite + 1)
     logger.info(
@@ -165,8 +207,8 @@ async def comando_por_audio(audio: UploadFile = File(...)):
         return ComandoAudio(transcricao=texto, resultado=None)
 
     logger.info("[AGENTE] enviando o texto ao Gemini")
-    resultado = await executar(Entrada(transcricao=texto))
-    logger.info("[AGENTE] resultado: status=%s acao=%s", resultado.status, resultado.acao)
+    resultado = await criar_rascunho(texto, "telegram" if canal == "telegram" else "web", chat_id)
+    logger.info("[AGENTE] resultado: %s", _resumo_do_log(resultado))
     return ComandoAudio(transcricao=texto, resultado=resultado)
 
 
@@ -247,3 +289,121 @@ async def enviar_ao_n8n(interpretacao: Interpretacao) -> Executado:
         comando_id=comando_id,
         referencia=comando_id if interpretacao.acao == "registrar_pedido" else None,
     )
+
+
+# ---- Rascunho: nada é gravado até a pessoa confirmar ----
+
+def _resumo_do_log(resultado) -> str:
+    if resultado.status == "rascunho":
+        return f"rascunho {resultado.id} estado={resultado.estado} itens={len(resultado.itens)} duvidas={len(resultado.duvidas)}"
+    return f"status={resultado.status}"
+
+
+def _db(funcao, *args, **kwargs):
+    with conexao() as con:
+        return funcao(con, *args, **kwargs)
+
+
+async def _rascunho_db(funcao, *args, **kwargs):
+    try:
+        return await asyncio.to_thread(_db, funcao, *args, **kwargs)
+    except rascunhos.ErroRascunho as erro:
+        raise HTTPException(status_code=erro.status, detail=str(erro))
+    except sqlite3.Error as exc:
+        logger.warning("Falha no rascunho: %s", exc)
+        raise HTTPException(status_code=500, detail="Não foi possível salvar o rascunho. Tente novamente.")
+
+
+def _para_modelo(r: dict) -> Rascunho:
+    return Rascunho(
+        id=r["id"], estado=r["estado"], acao=r["acao"], itens=[ItemRascunho(**i) for i in r["itens"]],
+        duvidas=[Duvida(**d) for d in r["duvidas"]], total_centavos=r["total_centavos"],
+        forma_pagamento=r["forma_pagamento"], pago=r["pago"], transcricao=r["transcricao"],
+        expira_em=r["expira_em"], aviso=r.get("aviso"),
+    )
+
+
+def _conciliar_para_rascunho(interpretacao: Interpretacao):
+    with conexao() as con:
+        return pedidos.conciliar_para_rascunho(con, interpretacao)
+
+
+async def criar_rascunho(transcricao: str, canal: str = "web", chat_id: str | None = None) -> Rascunho | Resposta:
+    """Texto -> intenção -> Gemini -> conferência no catálogo -> rascunho. Não grava pedido."""
+    acao_forcada, texto = intencao.detectar(transcricao)
+    interpretacao = await _chamar_gemini(texto, acao_forcada)
+    if interpretacao.acao == "pedir_esclarecimento":
+        return Resposta(**interpretacao.model_dump(), status="precisa_esclarecimento")
+    if acao_forcada and interpretacao.acao != acao_forcada:
+        dita = "pedido" if acao_forcada == "registrar_pedido" else "reposição"
+        achou = "reposição" if acao_forcada == "registrar_pedido" else "pedido"
+        return Resposta(
+            acao="pedir_esclarecimento", itens=[], status="precisa_esclarecimento",
+            pergunta=f"Você começou com '{dita}', mas o resto da frase parece {achou}. Pode repetir?",
+        )
+    try:
+        itens, duvidas = await asyncio.to_thread(_conciliar_para_rascunho, interpretacao)
+    except sqlite3.Error as exc:
+        logger.warning("Falha ao conferir o catálogo: %s", exc)
+        raise HTTPException(status_code=500, detail="Não foi possível ler o cardápio.")
+    if duvidas:
+        logger.info("[CATALOGO] dúvidas: %s", [(d["dito"], [o["rotulo"] for o in d["opcoes"]]) for d in duvidas])
+    r = await _rascunho_db(
+        rascunhos.criar, canal=canal, chat_id=chat_id, acao=interpretacao.acao, itens=itens, duvidas=duvidas,
+        forma_pagamento=interpretacao.forma_pagamento, pago=interpretacao.pago, transcricao=transcricao,
+    )
+    return _para_modelo(r)
+
+
+@app.post("/rascunhos", response_model=Rascunho | Resposta)
+async def novo_rascunho(corpo: NovoRascunho):
+    return await criar_rascunho(corpo.transcricao, corpo.canal, corpo.chat_id)
+
+
+@app.get("/rascunhos/{id_rascunho}", response_model=Rascunho)
+async def ver_rascunho(id_rascunho: str, chat_id: str | None = None):
+    return _para_modelo(await _rascunho_db(rascunhos.obter, id_rascunho, chat_id))
+
+
+@app.post("/rascunhos/{id_rascunho}/responder", response_model=Rascunho)
+async def responder_duvida(id_rascunho: str, corpo: RespostaDuvida):
+    r = await _rascunho_db(rascunhos.responder, id_rascunho, corpo.indice, corpo.id_produto, corpo.chat_id)
+    return _para_modelo(r)
+
+
+@app.post("/rascunhos/{id_rascunho}/cancelar", response_model=Rascunho)
+async def cancelar_rascunho(id_rascunho: str, corpo: DonoDoRascunho = DonoDoRascunho()):
+    return _para_modelo(await _rascunho_db(rascunhos.cancelar, id_rascunho, corpo.chat_id))
+
+
+def _interpretacao_do_rascunho(r: dict) -> Interpretacao:
+    return Interpretacao(
+        acao=r["acao"], pergunta=None, forma_pagamento=r["forma_pagamento"], pago=r["pago"],
+        itens=[{"nome": i["nome"], "quantidade": i["quantidade"], "unidade": i["unidade"],
+                "variacao": i.get("variacao"), "id_produto": i.get("id_produto")} for i in r["itens"]],
+    )
+
+
+@app.post("/rascunhos/{id_rascunho}/confirmar", response_model=Executado | Rascunho)
+async def confirmar_rascunho(id_rascunho: str, corpo: DonoDoRascunho = DonoDoRascunho()):
+    """Grava o pedido (ou envia a reposição). Clicar duas vezes devolve o mesmo resultado, sem repetir."""
+    r = await _rascunho_db(rascunhos.iniciar_confirmacao, id_rascunho, corpo.chat_id)
+    if r["estado"] == "confirmado":
+        return Executado(**r["resultado"])
+    if r["estado"] != "confirmando":
+        return _para_modelo(r)  # o valor mudou: mostra o resumo novo para confirmar de novo
+    pedido = r["acao"] == "registrar_pedido"
+    try:
+        interpretacao = _interpretacao_do_rascunho(r)
+        executado = await executar_acao(interpretacao, r["transcricao"])
+    except Exception as exc:
+        # Pedido que não gravou pode ser confirmado de novo. Reposição sem confirmação do n8n pode já ter saído.
+        incerta = not pedido
+        await asyncio.to_thread(_db, rascunhos.finalizar, id_rascunho, "incerto" if incerta else "aguardando_confirmacao")
+        if isinstance(exc, HTTPException):
+            raise
+        logger.warning("Falha ao confirmar o rascunho %s: %s", id_rascunho, type(exc).__name__)
+        raise HTTPException(status_code=500, detail="Não foi possível confirmar. Tente novamente.")
+    await asyncio.to_thread(_db, rascunhos.finalizar, id_rascunho, "confirmado", executado.model_dump())
+    logger.info("[RASCUNHO] %s confirmado: %s", id_rascunho, executado.acao)
+    return executado

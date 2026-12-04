@@ -96,3 +96,23 @@ CREATE TRIGGER IF NOT EXISTS sync_pedidos_upd AFTER UPDATE ON pedidos
 BEGIN INSERT INTO sync_pendente (tabela, chave, operacao) VALUES ('pedidos', NEW.id, 'upsert'); END;
 CREATE TRIGGER IF NOT EXISTS sync_pedidos_del AFTER DELETE ON pedidos
 BEGIN INSERT INTO sync_pendente (tabela, chave, operacao) VALUES ('pedidos', OLD.id, 'delete'); END;
+
+-- Comando interpretado que espera a confirmação da pessoa. Dura poucos minutos e NÃO é sincronizado
+-- com o Supabase (sem gatilhos): só o que for confirmado vira pedido.
+CREATE TABLE IF NOT EXISTS rascunhos (
+    id              TEXT PRIMARY KEY,
+    canal           TEXT NOT NULL CHECK (canal IN ('telegram', 'web')),
+    chat_id         TEXT,
+    estado          TEXT NOT NULL CHECK (estado IN
+                        ('aguardando_resposta', 'aguardando_confirmacao', 'confirmando', 'confirmado', 'cancelado', 'expirado', 'incerto')),
+    acao            TEXT NOT NULL CHECK (acao IN ('registrar_pedido', 'enviar_reposicao')),
+    itens_json      TEXT NOT NULL,
+    duvidas_json    TEXT NOT NULL DEFAULT '[]',
+    forma_pagamento TEXT,
+    pago            INTEGER NOT NULL DEFAULT 0,
+    transcricao     TEXT NOT NULL,
+    total_centavos  INTEGER,
+    resultado_json  TEXT,
+    criado_em       TEXT NOT NULL,
+    expira_em       TEXT NOT NULL
+);

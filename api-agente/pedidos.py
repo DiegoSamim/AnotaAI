@@ -1,6 +1,6 @@
 from datetime import datetime, timezone
 
-from catalogo import obter_produto, resolver_produto, sugerir
+from catalogo import candidatos, obter_produto, resolver_produto, sugerir
 from schemas import Interpretacao, LinhaPedido
 
 
@@ -68,6 +68,93 @@ def conciliar(con, interpretacao: Interpretacao) -> Interpretacao:
 
 def esclarecimento(erro: ItemDesconhecido) -> Interpretacao:
     return Interpretacao(acao="pedir_esclarecimento", itens=[], pergunta=erro.pergunta())
+
+
+def _opcao(produto: dict) -> dict:
+    return {"id_produto": produto["id_produto"], "rotulo": produto["nome"], "valor_centavos": produto["valor_centavos"]}
+
+
+def _id_da_ia_duvidoso(con, item, por_id: dict) -> bool:
+    """A IA escolheu um id, mas o nome falado não bate exato com nenhum produto. Confia só se o que foi
+    dito não serve também para outros produtos ("frango com queijo" é tapioca e sanduíche)."""
+    dito = f"{item.nome} {item.variacao}" if item.variacao else item.nome
+    ids = {p["id_produto"] for p in candidatos(con, dito, so_vendaveis=True)}
+    return len(ids) > 1 or bool(ids and por_id["id_produto"] not in ids)
+
+
+def conciliar_para_rascunho(con, interpretacao: Interpretacao) -> tuple[list[dict], list[dict]]:
+    """Confere cada item com o catálogo e, na dúvida, monta as opções em vez de recusar.
+
+    Devolve (itens, dúvidas). Cada dúvida aponta o item pelo índice e traz as opções (botões).
+    Pedido só aceita produto de venda. Reposição aceita qualquer produto e também item fora do catálogo.
+    """
+    pedido = interpretacao.acao == "registrar_pedido"
+
+    def serve(produto):
+        return bool(produto and produto["ativo"] and (produto["vendavel"] or not pedido))
+
+    itens, duvidas = [], []
+    for item in interpretacao.itens:
+        indice = len(itens)
+        por_id = obter_produto(con, item.id_produto) if item.id_produto is not None else None
+        por_nome = resolver_produto(con, item.nome, item.variacao)
+        base = {"nome": item.nome, "quantidade": item.quantidade, "unidade": item.unidade,
+                "variacao": item.variacao, "id_produto": None}
+        itens.append(base)
+        if serve(por_id) and serve(por_nome) and por_id["id_produto"] != por_nome["id_produto"]:
+            duvidas.append({"indice": indice, "dito": item.nome, "pergunta": f"Qual deles é '{item.nome}'?",
+                            "opcoes": [_opcao(por_id), _opcao(por_nome)]})
+        elif serve(por_id) and not por_nome and pedido and _id_da_ia_duvidoso(con, item, por_id):
+            dito = f"{item.nome} {item.variacao}" if item.variacao else item.nome
+            outras = [_opcao(p) for p in candidatos(con, dito, so_vendaveis=True) if p["id_produto"] != por_id["id_produto"]]
+            duvidas.append({"indice": indice, "dito": item.nome, "pergunta": f"Qual '{item.nome}'?",
+                            "opcoes": [_opcao(por_id), *outras][:4]})
+        elif serve(por_id) or serve(por_nome):
+            base["id_produto"] = (por_id if serve(por_id) else por_nome)["id_produto"]
+        elif pedido:
+            dito = f"{item.nome} {item.variacao}" if item.variacao else item.nome
+            opcoes = [_opcao(p) for p in candidatos(con, dito, so_vendaveis=True)]
+            if len(opcoes) == 1:
+                pergunta = f"Você quis dizer '{opcoes[0]['rotulo']}'?"
+            elif opcoes:
+                pergunta = f"Qual '{item.nome}'?"
+            else:
+                pergunta = f"Não encontrei '{item.nome}' no cardápio."
+            duvidas.append({"indice": indice, "dito": item.nome, "pergunta": pergunta, "opcoes": opcoes})
+        # Reposição de item que não está no catálogo segue como foi dito.
+    return itens, duvidas
+
+
+def consolidar(itens: list[dict], pedido: bool) -> list[dict]:
+    """Soma itens repetidos do mesmo produto (só em pedido, onde o banco não aceita a mesma linha duas vezes)."""
+    if not pedido:
+        return itens
+    unidos: dict[int, dict] = {}
+    for item in itens:
+        chave = item["id_produto"]
+        if chave in unidos:
+            unidos[chave]["quantidade"] = (unidos[chave]["quantidade"] or 0) + (item["quantidade"] or 0)
+        else:
+            unidos[chave] = dict(item)
+    return list(unidos.values())
+
+
+def calcular(con, itens: list[dict], pedido: bool) -> int | None:
+    """Preenche nome oficial, unidade e valores de cada item com os preços atuais. Devolve o total do pedido."""
+    if not pedido:
+        for item in itens:
+            produto = obter_produto(con, item["id_produto"]) if item.get("id_produto") else None
+            if produto:
+                item["nome"], item["unidade"] = produto["nome"], item["unidade"] or produto["unidade"]
+        return None
+    total = 0
+    for item in itens:
+        produto = obter_produto(con, item["id_produto"])
+        item["nome"], item["unidade"], item["variacao"] = produto["nome"], produto["unidade"], None
+        item["valor_unitario_centavos"] = produto["valor_centavos"]
+        item["valor_total_centavos"] = int(item["quantidade"]) * produto["valor_centavos"]
+        total += item["valor_total_centavos"]
+    return total
 
 
 def registrar(con, id_pedido: str, interpretacao: Interpretacao, transcricao: str | None) -> tuple[list[LinhaPedido], str]:

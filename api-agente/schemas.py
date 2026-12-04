@@ -89,7 +89,70 @@ class Executado(Interpretacao):
     linhas: list[LinhaPedido] = []
 
 
+
+# ---- Rascunho: o comando interpretado que espera a confirmação da pessoa antes de virar pedido ----
+
+class Opcao(BaseModel):
+    id_produto: int
+    rotulo: str
+    valor_centavos: int | None = None
+
+
+class Duvida(BaseModel):
+    indice: int  # posição do item no rascunho
+    dito: str
+    pergunta: str
+    opcoes: list[Opcao]
+
+
+class ItemRascunho(BaseModel):
+    nome: str
+    quantidade: float | None = None
+    unidade: str | None = None
+    variacao: str | None = None
+    id_produto: int | None = None
+    valor_unitario_centavos: int | None = None
+    valor_total_centavos: int | None = None
+
+
+class Rascunho(BaseModel):
+    status: Literal["rascunho"] = "rascunho"
+    id: str
+    estado: Literal["aguardando_resposta", "aguardando_confirmacao", "confirmado", "cancelado", "expirado", "incerto"]
+    acao: Literal["registrar_pedido", "enviar_reposicao"]
+    itens: list[ItemRascunho]
+    duvidas: list[Duvida] = []
+    total_centavos: int | None = None
+    forma_pagamento: FormaPagamento | None = None
+    pago: bool = False
+    transcricao: str
+    expira_em: str
+    aviso: str | None = None
+
+
+class RespostaDuvida(BaseModel):
+    """Corpo de POST /rascunhos/{id}/responder."""
+    model_config = ConfigDict(extra="forbid")
+    indice: int
+    id_produto: int | None = None  # nulo = remover o item
+    chat_id: str | None = None
+
+
+class DonoDoRascunho(BaseModel):
+    """Corpo de confirmar e cancelar: no Telegram, o chat de quem clicou precisa ser o do rascunho."""
+    model_config = ConfigDict(extra="forbid")
+    chat_id: str | None = None
+
+
+class NovoRascunho(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    transcricao: str = Field(min_length=1, max_length=3000)
+    chat_id: str | None = None
+    canal: Literal["telegram", "web"] = "web"
+
+
 class ComandoAudio(BaseModel):
     transcricao: str
     # None quando o agente está desativado (AGENTE_ATIVO=false), só com a transcrição.
-    resultado: Resposta | Executado | None = None
+    # Rascunho: o que a API entendeu, esperando a confirmação (nada foi gravado).
+    resultado: Rascunho | Resposta | Executado | None = None

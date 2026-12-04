@@ -38,9 +38,10 @@ class PedidosTests(BancoTestCase):
     def test_vocabulario_do_whisper_vem_do_catalogo(self):
         with conexao() as con:
             vocabulario = catalogo.vocabulario_para_whisper(con)
-        self.assertTrue(vocabulario.startswith("Pedido de lanchonete: "))
+        self.assertTrue(vocabulario.startswith("Cardápio: "))
+        self.assertIn("Exemplos: Pedido,", vocabulario)  # mantém a palavra inicial na transcrição
         self.assertIn("X-Tudo", vocabulario)
-        self.assertLessEqual(len(vocabulario), 420)
+        self.assertLessEqual(len(vocabulario), 420)  # cabe no prompt do Whisper
 
     def test_conciliar_sugere_produtos_parecidos(self):
         with conexao() as con, self.assertRaises(pedidos.ItemDesconhecido) as erro:

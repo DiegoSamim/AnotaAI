@@ -1,0 +1,175 @@
+"""Rascunho: o comando interpretado que espera a confirmação antes de virar pedido.
+
+Estados: aguardando_resposta (há dúvida de item) -> aguardando_confirmacao -> confirmando -> confirmado.
+Também: cancelado, expirado e incerto (a reposição pode ter sido enviada, sem confirmação do n8n).
+Todas as funções recebem a conexão do banco (db.conexao) e rodam fora do loop do asyncio.
+"""
+import json
+import secrets
+from datetime import datetime, timedelta, timezone
+
+import pedidos
+
+VALIDADE_MINUTOS = 10
+ABERTOS = ("aguardando_resposta", "aguardando_confirmacao")
+
+
+class ErroRascunho(Exception):
+    """Erro de regra, com o código HTTP que a API deve devolver."""
+
+    def __init__(self, status: int, mensagem: str):
+        self.status = status
+        super().__init__(mensagem)
+
+
+def _agora() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _iso(momento: datetime) -> str:
+    return momento.isoformat(timespec="seconds")
+
+
+def _carregar(linha) -> dict:
+    r = dict(linha)
+    r["itens"] = json.loads(r.pop("itens_json"))
+    r["duvidas"] = json.loads(r.pop("duvidas_json"))
+    r["pago"] = bool(r["pago"])
+    r["resultado"] = json.loads(r["resultado_json"]) if r.get("resultado_json") else None
+    return r
+
+
+def _gravar_dados(con, r: dict) -> None:
+    con.execute(
+        "UPDATE rascunhos SET estado = ?, itens_json = ?, duvidas_json = ?, total_centavos = ? WHERE id = ?",
+        (r["estado"], json.dumps(r["itens"], ensure_ascii=False), json.dumps(r["duvidas"], ensure_ascii=False),
+         r["total_centavos"], r["id"]),
+    )
+
+
+def _fechar_se_vencido(con, r: dict) -> dict:
+    if r["estado"] in ABERTOS and r["expira_em"] < _iso(_agora()):
+        con.execute("UPDATE rascunhos SET estado = 'expirado' WHERE id = ?", (r["id"],))
+        r["estado"] = "expirado"
+    return r
+
+
+def recalcular(con, r: dict) -> dict:
+    """Sem dúvida pendente, junta itens repetidos e calcula valores e total com os preços de agora."""
+    if r["duvidas"]:
+        r["estado"], r["total_centavos"] = "aguardando_resposta", None
+        return r
+    pedido = r["acao"] == "registrar_pedido"
+    r["itens"] = pedidos.consolidar(r["itens"], pedido)
+    r["total_centavos"] = pedidos.calcular(con, r["itens"], pedido)
+    r["estado"] = "aguardando_confirmacao"
+    return r
+
+
+def criar(con, *, canal: str, chat_id: str | None, acao: str, itens: list[dict], duvidas: list[dict],
+          forma_pagamento: str | None, pago: bool, transcricao: str) -> dict:
+    # Rascunhos de ontem não servem para nada: limpa ao criar um novo.
+    con.execute("DELETE FROM rascunhos WHERE expira_em < ?", (_iso(_agora() - timedelta(days=1)),))
+    agora = _agora()
+    r = {
+        "id": secrets.token_hex(4), "canal": canal, "chat_id": str(chat_id) if chat_id is not None else None,
+        "estado": "aguardando_resposta", "acao": acao, "itens": itens, "duvidas": duvidas,
+        "forma_pagamento": forma_pagamento, "pago": pago, "transcricao": transcricao, "total_centavos": None,
+        "resultado": None, "criado_em": _iso(agora), "expira_em": _iso(agora + timedelta(minutes=VALIDADE_MINUTOS)),
+    }
+    recalcular(con, r)
+    con.execute(
+        "INSERT INTO rascunhos (id, canal, chat_id, estado, acao, itens_json, duvidas_json, forma_pagamento, pago,"
+        " transcricao, total_centavos, criado_em, expira_em) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (r["id"], canal, r["chat_id"], r["estado"], acao, json.dumps(itens, ensure_ascii=False),
+         json.dumps(duvidas, ensure_ascii=False), forma_pagamento, int(pago), transcricao, r["total_centavos"],
+         r["criado_em"], r["expira_em"]),
+    )
+    _gravar_dados(con, r)
+    return r
+
+
+def obter(con, id_rascunho: str, chat_id: str | None = None, exigir_aberto: bool = False) -> dict:
+    """Lê o rascunho. Chat diferente do dono: 403. Vencido: 410 quando se exige que esteja aberto."""
+    linha = con.execute("SELECT * FROM rascunhos WHERE id = ?", (id_rascunho,)).fetchone()
+    if not linha:
+        raise ErroRascunho(404, "Rascunho não encontrado.")
+    r = _fechar_se_vencido(con, _carregar(linha))
+    if r["chat_id"] is not None and chat_id is not None and str(chat_id) != r["chat_id"]:
+        raise ErroRascunho(403, "Este rascunho é de outro chat.")
+    if exigir_aberto and r["estado"] == "expirado":
+        raise ErroRascunho(410, "Este pedido expirou. Envie o áudio de novo.")
+    return r
+
+
+def responder(con, id_rascunho: str, indice: int, id_produto: int | None, chat_id: str | None = None) -> dict:
+    """Resolve uma dúvida escolhendo uma das opções, ou remove o item (id_produto nulo)."""
+    r = obter(con, id_rascunho, chat_id, exigir_aberto=True)
+    if r["estado"] != "aguardando_resposta":
+        raise ErroRascunho(409, "Não há dúvida para responder neste rascunho.")
+    duvida = next((d for d in r["duvidas"] if d["indice"] == indice), None)
+    if duvida is None:
+        raise ErroRascunho(404, "Essa dúvida já foi respondida.")
+    if id_produto is None:
+        del r["itens"][indice]
+        r["duvidas"] = [
+            {**d, "indice": d["indice"] - (1 if d["indice"] > indice else 0)}
+            for d in r["duvidas"] if d["indice"] != indice
+        ]
+        if not r["itens"]:
+            r["estado"] = "cancelado"
+            _gravar_dados(con, r)
+            return r
+    else:
+        if id_produto not in {o["id_produto"] for o in duvida["opcoes"]}:
+            raise ErroRascunho(422, "Essa opção não pertence à dúvida.")
+        r["itens"][indice]["id_produto"] = id_produto
+        r["duvidas"] = [d for d in r["duvidas"] if d["indice"] != indice]
+    recalcular(con, r)
+    _gravar_dados(con, r)
+    return r
+
+
+def cancelar(con, id_rascunho: str, chat_id: str | None = None) -> dict:
+    r = obter(con, id_rascunho, chat_id)
+    if r["estado"] in ("confirmado", "confirmando", "incerto"):
+        raise ErroRascunho(409, "Este pedido já foi confirmado e não pode ser cancelado aqui.")
+    if r["estado"] in ABERTOS:
+        r["estado"] = "cancelado"
+        _gravar_dados(con, r)
+    return r
+
+
+def iniciar_confirmacao(con, id_rascunho: str, chat_id: str | None = None) -> dict:
+    """Passa de aguardando_confirmacao para confirmando de forma atômica: dois cliques não gravam duas vezes."""
+    r = obter(con, id_rascunho, chat_id)
+    if r["estado"] == "confirmado":
+        return r  # clique repetido: devolve o que já foi feito
+    if r["estado"] == "expirado":
+        raise ErroRascunho(410, "Este pedido expirou. Envie o áudio de novo.")
+    if r["estado"] == "cancelado":
+        raise ErroRascunho(409, "Este pedido foi cancelado.")
+    if r["estado"] == "aguardando_resposta":
+        raise ErroRascunho(409, "Ainda há item para esclarecer antes de confirmar.")
+    if r["estado"] in ("confirmando", "incerto"):
+        raise ErroRascunho(409, "Este pedido já está sendo confirmado." if r["estado"] == "confirmando"
+                           else "A execução não foi confirmada. Confira antes de repetir.")
+    antes = r["total_centavos"]
+    recalcular(con, r)
+    if r["total_centavos"] != antes:
+        # O preço mudou desde o resumo: mostra o valor novo e pede para confirmar de novo.
+        _gravar_dados(con, r)
+        r["aviso"] = "O valor mudou desde o resumo. Confira o total e confirme de novo."
+        return r
+    cursor = con.execute("UPDATE rascunhos SET estado = 'confirmando' WHERE id = ? AND estado = 'aguardando_confirmacao'", (r["id"],))
+    if cursor.rowcount != 1:
+        raise ErroRascunho(409, "Este pedido já está sendo confirmado.")
+    r["estado"] = "confirmando"
+    return r
+
+
+def finalizar(con, id_rascunho: str, estado: str, resultado: dict | None = None) -> None:
+    con.execute(
+        "UPDATE rascunhos SET estado = ?, resultado_json = ? WHERE id = ?",
+        (estado, json.dumps(resultado, ensure_ascii=False) if resultado is not None else None, id_rascunho),
+    )

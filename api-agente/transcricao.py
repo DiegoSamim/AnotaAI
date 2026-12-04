@@ -4,7 +4,7 @@ import os
 import threading
 
 # Vocabulário usado quando o catálogo não está disponível. Ajuda o Whisper a acertar termos como "x-búrguer".
-PROMPT_PADRAO = "Pedido de lanchonete: x-búrguer, x-tudo, x-salada, Coca-Cola, tapioca, pão, leite, tomate."
+PROMPT_PADRAO = "Cardápio: x-búrguer, x-tudo, x-salada, Coca-Cola, tapioca, pão, leite, tomate. Exemplos: Pedido, dois X-Tudo e um Café. Reposição de tomate e queijo."
 
 _modelo = None
 _trava = threading.Lock()
