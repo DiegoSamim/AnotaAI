@@ -35,6 +35,24 @@ def _migrar_produtos(con: sqlite3.Connection) -> None:
         con.execute("ALTER TABLE produtos DROP COLUMN vendavel")
 
 
+def _descartar_rascunhos_antigos(con: sqlite3.Connection) -> None:
+    """Rascunhos duram minutos. Se a tabela veio de uma versão sem o estado "aguardando_intencao", recria
+    (o SQLite não altera CHECK de tabela existente)."""
+    linha = con.execute("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'rascunhos'").fetchone()
+    if linha and "aguardando_intencao" not in linha[0]:
+        con.execute("DROP TABLE rascunhos")
+
+
+def _migrar_rascunhos(con: sqlite3.Connection) -> None:
+    """origem_id evita rascunho duplicado quando o mesmo áudio chega duas vezes (n8n com execuções repetidas)."""
+    colunas = {linha[1] for linha in con.execute("PRAGMA table_info(rascunhos)")}
+    if "origem_id" not in colunas:
+        con.execute("ALTER TABLE rascunhos ADD COLUMN origem_id TEXT")
+    con.execute(
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_rascunhos_origem ON rascunhos (chat_id, origem_id) WHERE origem_id IS NOT NULL"
+    )
+
+
 def _preparar(path: str) -> None:
     """Cria as tabelas e, só se o arquivo for novo, o cardápio de exemplo.
 
@@ -49,9 +67,11 @@ def _preparar(path: str) -> None:
     try:
         # Diário padrão (não WAL): o arquivo pode ser aberto por um cliente como o DBeaver enquanto a API roda.
         con.execute("PRAGMA journal_mode=DELETE")
+        _descartar_rascunhos_antigos(con)
         con.executescript(SCHEMA.read_text(encoding="utf-8"))
         _migrar(con)
         _migrar_produtos(con)
+        _migrar_rascunhos(con)
         if novo:
             semear(con)
         con.commit()

@@ -9,9 +9,11 @@ import secrets
 from datetime import datetime, timedelta, timezone
 
 import pedidos
+from pydantic import ValidationError
+from schemas import Interpretacao
 
 VALIDADE_MINUTOS = 10
-ABERTOS = ("aguardando_resposta", "aguardando_confirmacao")
+ABERTOS = ("aguardando_intencao", "aguardando_resposta", "aguardando_confirmacao")
 
 
 class ErroRascunho(Exception):
@@ -41,8 +43,8 @@ def _carregar(linha) -> dict:
 
 def _gravar_dados(con, r: dict) -> None:
     con.execute(
-        "UPDATE rascunhos SET estado = ?, itens_json = ?, duvidas_json = ?, total_centavos = ? WHERE id = ?",
-        (r["estado"], json.dumps(r["itens"], ensure_ascii=False), json.dumps(r["duvidas"], ensure_ascii=False),
+        "UPDATE rascunhos SET estado = ?, acao = ?, itens_json = ?, duvidas_json = ?, total_centavos = ? WHERE id = ?",
+        (r["estado"], r["acao"], json.dumps(r["itens"], ensure_ascii=False), json.dumps(r["duvidas"], ensure_ascii=False),
          r["total_centavos"], r["id"]),
     )
 
@@ -56,6 +58,9 @@ def _fechar_se_vencido(con, r: dict) -> dict:
 
 def recalcular(con, r: dict) -> dict:
     """Sem dúvida pendente, junta itens repetidos e calcula valores e total com os preços de agora."""
+    if r["acao"] == "indefinida":
+        r["estado"], r["total_centavos"] = "aguardando_intencao", None
+        return r
     if r["duvidas"]:
         r["estado"], r["total_centavos"] = "aguardando_resposta", None
         return r
@@ -66,8 +71,14 @@ def recalcular(con, r: dict) -> dict:
     return r
 
 
+def por_origem(con, chat_id: str, origem_id: str) -> dict | None:
+    """Rascunho já criado para esta mensagem do Telegram, se ainda estiver aberto ou resolvido."""
+    linha = con.execute("SELECT * FROM rascunhos WHERE chat_id = ? AND origem_id = ?", (str(chat_id), str(origem_id))).fetchone()
+    return _fechar_se_vencido(con, _carregar(linha)) if linha else None
+
+
 def criar(con, *, canal: str, chat_id: str | None, acao: str, itens: list[dict], duvidas: list[dict],
-          forma_pagamento: str | None, pago: bool, transcricao: str) -> dict:
+          forma_pagamento: str | None, pago: bool, transcricao: str, origem_id: str | None = None) -> dict:
     # Rascunhos de ontem não servem para nada: limpa ao criar um novo.
     con.execute("DELETE FROM rascunhos WHERE expira_em < ?", (_iso(_agora() - timedelta(days=1)),))
     agora = _agora()
@@ -80,10 +91,10 @@ def criar(con, *, canal: str, chat_id: str | None, acao: str, itens: list[dict],
     recalcular(con, r)
     con.execute(
         "INSERT INTO rascunhos (id, canal, chat_id, estado, acao, itens_json, duvidas_json, forma_pagamento, pago,"
-        " transcricao, total_centavos, criado_em, expira_em) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        " transcricao, total_centavos, criado_em, expira_em, origem_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         (r["id"], canal, r["chat_id"], r["estado"], acao, json.dumps(itens, ensure_ascii=False),
          json.dumps(duvidas, ensure_ascii=False), forma_pagamento, int(pago), transcricao, r["total_centavos"],
-         r["criado_em"], r["expira_em"]),
+         r["criado_em"], r["expira_em"], str(origem_id) if origem_id is not None else None),
     )
     _gravar_dados(con, r)
     return r
@@ -130,6 +141,37 @@ def responder(con, id_rascunho: str, indice: int, id_produto: int | None, chat_i
     return r
 
 
+def definir_intencao(con, id_rascunho: str, acao: str, chat_id: str | None = None) -> dict:
+    """A pessoa escolheu "pedido" ou "reposição/compra" para um rascunho que estava sem ação definida.
+
+    Só então os itens são conferidos no catálogo, porque as regras mudam: pedido só aceita produto de venda
+    e quantidade inteira; reposição aceita qualquer coisa.
+    """
+    r = obter(con, id_rascunho, chat_id, exigir_aberto=True)
+    if r["estado"] != "aguardando_intencao":
+        raise ErroRascunho(409, "A ação deste rascunho já foi definida.")
+    pedido = acao == "registrar_pedido"
+    itens_ia = []
+    for item in r["itens"]:
+        quantidade = item.get("quantidade")
+        if pedido:
+            # "Um café" sem número vale 1. Fracionado não existe em pedido.
+            quantidade = 1 if not quantidade or quantidade < 1 else max(1, round(quantidade))
+        itens_ia.append({"nome": item["nome"], "quantidade": quantidade, "unidade": item.get("unidade"),
+                         "variacao": item.get("variacao"), "id_produto": None})
+    try:
+        interpretacao = Interpretacao(
+            acao=acao, itens=itens_ia, pergunta=None, forma_pagamento=r["forma_pagamento"], pago=r["pago"],
+        )
+    except ValidationError:
+        raise ErroRascunho(422, "Não consegui montar o pedido com esses itens. Envie o áudio de novo.")
+    r["acao"] = acao
+    r["itens"], r["duvidas"] = pedidos.conciliar_para_rascunho(con, interpretacao)
+    recalcular(con, r)
+    _gravar_dados(con, r)
+    return r
+
+
 def cancelar(con, id_rascunho: str, chat_id: str | None = None) -> dict:
     r = obter(con, id_rascunho, chat_id)
     if r["estado"] in ("confirmado", "confirmando", "incerto"):
@@ -149,6 +191,8 @@ def iniciar_confirmacao(con, id_rascunho: str, chat_id: str | None = None) -> di
         raise ErroRascunho(410, "Este pedido expirou. Envie o áudio de novo.")
     if r["estado"] == "cancelado":
         raise ErroRascunho(409, "Este pedido foi cancelado.")
+    if r["estado"] == "aguardando_intencao":
+        raise ErroRascunho(409, "Diga primeiro se é pedido ou reposição.")
     if r["estado"] == "aguardando_resposta":
         raise ErroRascunho(409, "Ainda há item para esclarecer antes de confirmar.")
     if r["estado"] in ("confirmando", "incerto"):

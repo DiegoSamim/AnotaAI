@@ -34,7 +34,8 @@ FormaPagamento = Literal["dinheiro", "pix", "debito", "credito"]
 
 class Interpretacao(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
-    acao: Literal["registrar_pedido", "enviar_reposicao", "pedir_esclarecimento"]
+    # intencao_incerta: sem a palavra inicial nem pistas, não dá para saber se é pedido ou reposição/compra.
+    acao: Literal["registrar_pedido", "enviar_reposicao", "pedir_esclarecimento", "intencao_incerta"]
     itens: list[Item]
     pergunta: str | None
     # Só em pedido, e só quando dito no áudio. Sem menção: forma nula e pagamento pendente.
@@ -43,7 +44,7 @@ class Interpretacao(BaseModel):
 
     @model_validator(mode="after")
     def validar_acao(self):
-        if self.acao != "registrar_pedido":
+        if self.acao in ("enviar_reposicao", "pedir_esclarecimento"):
             self.forma_pagamento, self.pago = None, False
         if self.acao == "pedir_esclarecimento":
             if self.itens or not self.pergunta:
@@ -51,7 +52,7 @@ class Interpretacao(BaseModel):
         else:
             if not self.itens or self.pergunta is not None:
                 raise ValueError("Ação exige itens e pergunta nula.")
-            if self.acao == "registrar_pedido":
+            if self.acao == "registrar_pedido":  # em intencao_incerta a quantidade ainda pode faltar
                 if any(item.quantidade is None or not item.quantidade.is_integer() for item in self.itens):
                     raise ValueError("Quantidade de pedido deve ser inteira e positiva.")
         return self
@@ -62,8 +63,8 @@ class Execucao(Interpretacao):
 
     @model_validator(mode="after")
     def validar_executavel(self):
-        if self.acao == "pedir_esclarecimento":
-            raise ValueError("Esclarecimento não pode ser executado.")
+        if self.acao in ("pedir_esclarecimento", "intencao_incerta"):
+            raise ValueError("Esclarecimento ou intenção incerta não pode ser executado.")
         return self
 
 
@@ -118,8 +119,9 @@ class ItemRascunho(BaseModel):
 class Rascunho(BaseModel):
     status: Literal["rascunho"] = "rascunho"
     id: str
-    estado: Literal["aguardando_resposta", "aguardando_confirmacao", "confirmado", "cancelado", "expirado", "incerto"]
-    acao: Literal["registrar_pedido", "enviar_reposicao"]
+    estado: Literal["aguardando_intencao", "aguardando_resposta", "aguardando_confirmacao", "confirmado", "cancelado", "expirado", "incerto"]
+    # "indefinida": a pessoa ainda vai dizer se é pedido ou reposição/compra (estado aguardando_intencao).
+    acao: Literal["registrar_pedido", "enviar_reposicao", "indefinida"]
     itens: list[ItemRascunho]
     duvidas: list[Duvida] = []
     total_centavos: int | None = None
@@ -135,6 +137,13 @@ class RespostaDuvida(BaseModel):
     model_config = ConfigDict(extra="forbid")
     indice: int
     id_produto: int | None = None  # nulo = remover o item
+    chat_id: str | None = None
+
+
+class EscolhaDeIntencao(BaseModel):
+    """Corpo de POST /rascunhos/{id}/intencao."""
+    model_config = ConfigDict(extra="forbid")
+    acao: Literal["registrar_pedido", "enviar_reposicao"]
     chat_id: str | None = None
 
 
@@ -156,3 +165,5 @@ class ComandoAudio(BaseModel):
     # None quando o agente está desativado (AGENTE_ATIVO=false), só com a transcrição.
     # Rascunho: o que a API entendeu, esperando a confirmação (nada foi gravado).
     resultado: Rascunho | Resposta | Executado | None = None
+    # True quando este áudio já tinha sido recebido (mesma mensagem do Telegram): o n8n não responde de novo.
+    duplicado: bool = False

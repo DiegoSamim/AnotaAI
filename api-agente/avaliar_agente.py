@@ -79,12 +79,20 @@ CASOS = [
     ("Pedido, salgado", "P 1x Salgado"),
     ("Pedido, um suco de limão quatrocentos e um suco detox", "P 1x Suco de Limão 400mL; 1x Suco Detox 500mL"),
     ("Pedido, um x tudo sem tomate", "P 1x X-Tudo"),
+    # sem a palavra inicial: a IA decide, ou pergunta com botões (INTENCAO?)
+    ("dois x tudo e um café com leite", "P 2x X-Tudo; 1x Café com Leite"),
+    ("um suco de laranja de quinhentos e uma coxinha", "P 1x Suco de Laranja 500mL; 1x Coxinha"),
+    ("três pacotes de pão e dois quilos de queijo", "R 3 pao; 2 queijo"),
+    ("preciso comprar café e leite", "R cafe; leite"),
+    ("dois pães e um queijo", "INTENCAO?"),
 ]
 
 
 def assinatura(r):
     if r.status != "rascunho":
         return "ESCLARECIMENTO"
+    if r.acao == "indefinida":
+        return "INTENCAO?"
     pedido = r.acao == "registrar_pedido"
     duvidas = {d.indice: d for d in r.duvidas}
     partes = []
@@ -110,6 +118,8 @@ def canonico(esperado):
         corpo, _, pag = esperado[2:].partition(" |")
         itens = sorted(x.strip() for x in corpo.split(";"))
         return "P " + "; ".join(itens) + (f" |{pag}" if pag else "")
+    if esperado.startswith("R "):
+        return "R " + "; ".join(sorted(x.strip() for x in esperado[2:].split(";")))
     return esperado
 
 

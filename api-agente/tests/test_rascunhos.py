@@ -1,3 +1,4 @@
+import asyncio
 import tempfile
 import unittest
 from pathlib import Path
@@ -5,6 +6,8 @@ from unittest.mock import AsyncMock, patch
 
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
+
+import httpx
 
 import rascunhos
 import sync
@@ -23,6 +26,10 @@ def pedido(*itens, **extra):
 
 def reposicao(*itens):
     return Interpretacao(acao="enviar_reposicao", itens=list(itens), pergunta=None)
+
+
+def incerta(*itens, **extra):
+    return Interpretacao(acao="intencao_incerta", itens=list(itens), pergunta=None, **extra)
 
 
 class RascunhoTests(unittest.TestCase):
@@ -44,6 +51,10 @@ class RascunhoTests(unittest.TestCase):
         self.gemini = gemini
         self.assertEqual(resposta.status_code, 200, resposta.text)
         return resposta.json()
+
+    def criar_incerta(self, *itens, texto="dois itens sem palavra inicial", **corpo):
+        extra = {k: corpo.pop(k) for k in ("forma_pagamento", "pago") if k in corpo}
+        return self.criar(incerta(*itens, **extra), texto=texto, **corpo)
 
     def pedidos_gravados(self):
         with conexao() as con:
@@ -183,6 +194,83 @@ class RascunhoTests(unittest.TestCase):
         self.assertEqual(r["status"], "precisa_esclarecimento")
         self.assertIn("pedido", r["pergunta"])
 
+    # --- a palavra inicial é opcional: na dúvida, a pessoa escolhe com botões ---
+
+    def test_intencao_incerta_guarda_os_itens_e_pergunta_sem_calcular_nada(self):
+        r = self.criar_incerta(item("x tudo", 2), item("café"))
+        self.assertEqual((r["status"], r["estado"], r["acao"]), ("rascunho", "aguardando_intencao", "indefinida"))
+        self.assertEqual([(i["nome"], i["quantidade"]) for i in r["itens"]], [("x tudo", 2.0), ("café", 1.0)])
+        self.assertIsNone(r["total_centavos"])
+        self.assertEqual(self.pedidos_gravados(), 0)
+
+    def test_nao_confirma_enquanto_a_acao_nao_for_definida(self):
+        r = self.criar_incerta(item("x tudo"))
+        resposta = self.cliente.post(f"/rascunhos/{r['id']}/confirmar")
+        self.assertEqual(resposta.status_code, 409)
+        self.assertIn("pedido ou reposição", resposta.json()["detail"])
+
+    def test_escolher_pedido_confere_no_catalogo_e_mostra_o_total(self):
+        r = self.criar_incerta(item("x tudo", 2), item("café"))
+        r = self.cliente.post(f"/rascunhos/{r['id']}/intencao", json={"acao": "registrar_pedido"}).json()
+        self.assertEqual((r["acao"], r["estado"], r["total_centavos"]), ("registrar_pedido", "aguardando_confirmacao", 4400 + 400))
+        self.assertEqual([i["nome"] for i in r["itens"]], ["X-Tudo", "Café"])
+        self.assertEqual(self.cliente.post(f"/rascunhos/{r['id']}/confirmar").json()["status"], "executado")
+        self.assertEqual(self.pedidos_gravados(), 2)
+
+    def test_escolher_reposicao_nao_calcula_valor_e_aceita_item_fora_do_catalogo(self):
+        r = self.criar_incerta(item("tomate", 2), item("orégano"))
+        r = self.cliente.post(f"/rascunhos/{r['id']}/intencao", json={"acao": "enviar_reposicao"}).json()
+        self.assertEqual((r["acao"], r["estado"], r["total_centavos"], r["duvidas"]), ("enviar_reposicao", "aguardando_confirmacao", None, []))
+
+    def test_depois_de_escolher_pedido_a_duvida_de_item_continua_normal(self):
+        r = self.criar_incerta(item("suco de teste"))
+        r = self.cliente.post(f"/rascunhos/{r['id']}/intencao", json={"acao": "registrar_pedido"}).json()
+        self.assertEqual(r["estado"], "aguardando_resposta")
+        self.assertEqual([o["rotulo"] for o in r["duvidas"][0]["opcoes"]], ["Suco de Teste 400mL", "Suco de Teste 500mL"])
+
+    def test_quantidade_que_faltava_vale_um_em_pedido(self):
+        r = self.criar_incerta({**item("x tudo"), "quantidade": None})
+        r = self.cliente.post(f"/rascunhos/{r['id']}/intencao", json={"acao": "registrar_pedido"}).json()
+        self.assertEqual([(i["nome"], i["quantidade"]) for i in r["itens"]], [("X-Tudo", 1.0)])
+
+    def test_pagamento_dito_e_mantido_ao_escolher_pedido(self):
+        r = self.criar_incerta(item("x tudo"), forma_pagamento="pix", pago=True)
+        r = self.cliente.post(f"/rascunhos/{r['id']}/intencao", json={"acao": "registrar_pedido"}).json()
+        self.assertEqual((r["forma_pagamento"], r["pago"]), ("pix", True))
+
+    def test_escolher_de_novo_dono_errado_e_vencido(self):
+        r = self.criar_incerta(item("x tudo"), canal="telegram", chat_id="111")
+        corpo = {"acao": "registrar_pedido", "chat_id": "222"}
+        self.assertEqual(self.cliente.post(f"/rascunhos/{r['id']}/intencao", json=corpo).status_code, 403)
+        corpo["chat_id"] = "111"
+        self.assertEqual(self.cliente.post(f"/rascunhos/{r['id']}/intencao", json=corpo).status_code, 200)
+        self.assertEqual(self.cliente.post(f"/rascunhos/{r['id']}/intencao", json=corpo).status_code, 409)
+        with patch.object(rascunhos, "VALIDADE_MINUTOS", -1):
+            vencido = self.criar_incerta(item("x tudo"))
+        self.assertEqual(self.cliente.post(f"/rascunhos/{vencido['id']}/intencao", json={"acao": "registrar_pedido"}).status_code, 410)
+
+    def test_acao_invalida_na_escolha_retorna_422(self):
+        r = self.criar_incerta(item("x tudo"))
+        self.assertEqual(self.cliente.post(f"/rascunhos/{r['id']}/intencao", json={"acao": "outra"}).status_code, 422)
+
+    def test_cancelar_um_rascunho_sem_acao_definida(self):
+        r = self.criar_incerta(item("x tudo"))
+        self.assertEqual(self.cliente.post(f"/rascunhos/{r['id']}/cancelar").json()["estado"], "cancelado")
+
+    def test_com_a_palavra_inicial_a_duvida_da_ia_nao_vale(self):
+        r = self.criar(incerta(item("x tudo", 2)), texto="Pedido, dois x tudo")
+        self.assertEqual((r["acao"], r["estado"]), ("registrar_pedido", "aguardando_confirmacao"))
+
+    def test_rota_antiga_de_interpretar_trata_intencao_incerta_como_esclarecimento(self):
+        with patch("main._chamar_gemini", new=AsyncMock(return_value=incerta(item("x tudo")))):
+            resposta = self.cliente.post("/comandos/interpretar", json={"transcricao": "um x tudo"}).json()
+        self.assertEqual(resposta["status"], "precisa_esclarecimento")
+        self.assertIn("pedido ou uma reposição", resposta["pergunta"])
+
+    def test_intencao_incerta_nao_pode_ser_executada_direto(self):
+        corpo = {"acao": "intencao_incerta", "itens": [item("x tudo")], "pergunta": None}
+        self.assertEqual(self.cliente.post("/comandos/executar", json=corpo).status_code, 422)
+
     # --- reposição ---
 
     def test_reposicao_passa_pela_confirmacao_e_usa_o_n8n(self):
@@ -208,6 +296,107 @@ class RascunhoTests(unittest.TestCase):
             self.assertEqual(self.cliente.post(f"/rascunhos/{r['id']}/confirmar").status_code, 500)
         self.assertEqual(self.cliente.get(f"/rascunhos/{r['id']}").json()["estado"], "aguardando_confirmacao")
         self.assertEqual(self.cliente.post(f"/rascunhos/{r['id']}/confirmar").json()["status"], "executado")
+
+
+class AudioRepetidoTests(unittest.IsolatedAsyncioTestCase):
+    """O n8n às vezes executa o fluxo em duplicata: o mesmo áudio do Telegram chega duas vezes."""
+
+    def setUp(self):
+        pasta = tempfile.TemporaryDirectory()
+        self.addCleanup(pasta.cleanup)
+        env = patch.dict("os.environ", {"DB_PATH": str(Path(pasta.name) / "teste.db"), "AGENTE_ATIVO": "true",
+                                        "SUPABASE_URL": "", "SUPABASE_SECRET_KEY": ""})
+        env.start()
+        self.addCleanup(env.stop)
+        self.transcricoes = 0
+
+        async def transcrever(_conteudo, _vocabulario=None):
+            self.transcricoes += 1
+            await asyncio.sleep(0.3)  # tempo suficiente para a segunda cópia chegar no meio
+            return "Pedido, dois x tudo"
+        self.transcrever = transcrever
+
+    async def enviar(self, cliente, origem="35"):
+        return await cliente.post(
+            "/comandos/audio", files={"audio": ("a.oga", b"audio", "audio/ogg")},
+            data={"chat_id": "111", "canal": "telegram", "origem_id": origem},
+        )
+
+    def cliente(self):
+        return httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://teste")
+
+    async def test_duas_copias_ao_mesmo_tempo_transcrevem_uma_vez_e_devolvem_o_mesmo_rascunho(self):
+        with patch("main.transcrever", new=self.transcrever), \
+             patch("main._chamar_gemini", new=AsyncMock(return_value=pedido(item("x tudo", 2)))) as gemini:
+            async with self.cliente() as cliente:
+                primeira, segunda = await asyncio.gather(self.enviar(cliente), self.enviar(cliente))
+        corpos = [primeira.json(), segunda.json()]
+        self.assertEqual((self.transcricoes, gemini.await_count), (1, 1))
+        self.assertEqual(sorted(c["duplicado"] for c in corpos), [False, True])
+        self.assertEqual(corpos[0]["resultado"]["id"], corpos[1]["resultado"]["id"])
+
+    async def test_copia_que_chega_depois_devolve_o_mesmo_rascunho_sem_processar(self):
+        with patch("main.transcrever", new=self.transcrever), \
+             patch("main._chamar_gemini", new=AsyncMock(return_value=pedido(item("x tudo", 2)))) as gemini:
+            async with self.cliente() as cliente:
+                primeira = (await self.enviar(cliente)).json()
+                segunda = (await self.enviar(cliente)).json()
+        self.assertEqual((self.transcricoes, gemini.await_count), (1, 1))
+        self.assertEqual((primeira["duplicado"], segunda["duplicado"]), (False, True))
+        self.assertEqual(segunda["resultado"]["id"], primeira["resultado"]["id"])
+        self.assertEqual(segunda["transcricao"], "Pedido, dois x tudo")
+
+    async def test_mensagens_diferentes_nao_se_misturam(self):
+        with patch("main.transcrever", new=self.transcrever), \
+             patch("main._chamar_gemini", new=AsyncMock(return_value=pedido(item("x tudo", 2)))):
+            async with self.cliente() as cliente:
+                a, b = await asyncio.gather(self.enviar(cliente, "35"), self.enviar(cliente, "36"))
+        self.assertEqual(self.transcricoes, 2)
+        self.assertNotEqual(a.json()["resultado"]["id"], b.json()["resultado"]["id"])
+        self.assertFalse(a.json()["duplicado"] or b.json()["duplicado"])
+
+    async def test_falha_da_primeira_nao_deixa_a_mensagem_travada(self):
+        erro = HTTPException(status_code=429, detail="Limite do serviço de IA atingido.")
+        with patch("main.transcrever", new=self.transcrever), \
+             patch("main._chamar_gemini", new=AsyncMock(side_effect=erro)):
+            async with self.cliente() as cliente:
+                self.assertEqual((await self.enviar(cliente)).status_code, 429)
+        with patch("main.transcrever", new=self.transcrever), \
+             patch("main._chamar_gemini", new=AsyncMock(return_value=pedido(item("x tudo", 2)))):
+            async with self.cliente() as cliente:
+                nova = await self.enviar(cliente)  # a mesma mensagem pode ser tentada de novo
+        self.assertEqual((nova.status_code, nova.json()["duplicado"]), (200, False))
+
+
+class TentativasDoGeminiTests(unittest.IsolatedAsyncioTestCase):
+    def cliente(self, *respostas):
+        cliente = AsyncMock()
+        cliente.models.generate_content = AsyncMock(side_effect=list(respostas))
+        return cliente
+
+    async def test_erro_do_servidor_e_tentado_de_novo_e_funciona(self):
+        from google.genai import errors
+        from main import _gerar_com_tentativas
+        cliente = self.cliente(errors.ServerError(503, {"error": {"message": "sobrecarga"}}), "ok")
+        self.assertEqual(await _gerar_com_tentativas(cliente, pausa=0, model="m"), "ok")
+        self.assertEqual(cliente.models.generate_content.await_count, 2)
+
+    async def test_desiste_depois_das_tentativas(self):
+        from google.genai import errors
+        from main import _gerar_com_tentativas
+        erro = errors.ServerError(503, {"error": {"message": "sobrecarga"}})
+        cliente = self.cliente(erro, erro, erro)
+        with self.assertRaises(errors.ServerError):
+            await _gerar_com_tentativas(cliente, pausa=0, model="m")
+        self.assertEqual(cliente.models.generate_content.await_count, 3)
+
+    async def test_erro_do_cliente_como_limite_de_uso_nao_e_repetido(self):
+        from google.genai import errors
+        from main import _gerar_com_tentativas
+        cliente = self.cliente(errors.ClientError(429, {"error": {"message": "limite"}}), "ok")
+        with self.assertRaises(errors.ClientError):
+            await _gerar_com_tentativas(cliente, pausa=0, model="m")
+        self.assertEqual(cliente.models.generate_content.await_count, 1)
 
 
 if __name__ == "__main__":

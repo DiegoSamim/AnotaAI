@@ -35,7 +35,7 @@ def conciliar(con, interpretacao: Interpretacao) -> Interpretacao:
     Pedido: item fora do cardápio levanta ItemDesconhecido e itens repetidos somam a quantidade.
     Reposição: item fora do catálogo continua como foi dito.
     """
-    if interpretacao.acao == "pedir_esclarecimento":
+    if interpretacao.acao in ("pedir_esclarecimento", "intencao_incerta"):
         return interpretacao
     pedido = interpretacao.acao == "registrar_pedido"
     itens: dict[object, dict] = {}

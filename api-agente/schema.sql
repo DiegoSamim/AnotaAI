@@ -104,13 +104,14 @@ CREATE TABLE IF NOT EXISTS rascunhos (
     canal           TEXT NOT NULL CHECK (canal IN ('telegram', 'web')),
     chat_id         TEXT,
     estado          TEXT NOT NULL CHECK (estado IN
-                        ('aguardando_resposta', 'aguardando_confirmacao', 'confirmando', 'confirmado', 'cancelado', 'expirado', 'incerto')),
-    acao            TEXT NOT NULL CHECK (acao IN ('registrar_pedido', 'enviar_reposicao')),
+                        ('aguardando_intencao', 'aguardando_resposta', 'aguardando_confirmacao', 'confirmando', 'confirmado', 'cancelado', 'expirado', 'incerto')),
+    acao            TEXT NOT NULL CHECK (acao IN ('registrar_pedido', 'enviar_reposicao', 'indefinida')),
     itens_json      TEXT NOT NULL,
     duvidas_json    TEXT NOT NULL DEFAULT '[]',
     forma_pagamento TEXT,
     pago            INTEGER NOT NULL DEFAULT 0,
     transcricao     TEXT NOT NULL,
+    origem_id       TEXT,  -- id da mensagem do Telegram: o mesmo áudio entregue duas vezes vira um rascunho só
     total_centavos  INTEGER,
     resultado_json  TEXT,
     criado_em       TEXT NOT NULL,

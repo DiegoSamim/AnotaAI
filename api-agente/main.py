@@ -25,7 +25,7 @@ from db import conexao
 from rotas import router
 from schemas import (
     ComandoAudio, DonoDoRascunho, Duvida, Entrada, Execucao, Executado, Interpretacao, ItemRascunho,
-    NovoRascunho, Rascunho, Resposta, RespostaDuvida,
+    EscolhaDeIntencao, NovoRascunho, Rascunho, Resposta, RespostaDuvida,
 )
 from transcricao import AudioInvalido, transcrever
 
@@ -88,6 +88,18 @@ def _sem_entidades_html(interpretacao: Interpretacao) -> Interpretacao:
     return interpretacao
 
 
+async def _gerar_com_tentativas(client, tentativas: int = 3, pausa: float = 1.5, **pedido):
+    """O servidor do Gemini às vezes devolve 5xx por sobrecarga e funciona na tentativa seguinte."""
+    for numero in range(1, tentativas + 1):
+        try:
+            return await client.models.generate_content(**pedido)
+        except errors.ServerError as exc:
+            if numero == tentativas:
+                raise
+            logger.warning("[GEMINI] erro do servidor (%s), nova tentativa %d de %d", exc.code, numero + 1, tentativas)
+            await asyncio.sleep(pausa * numero)
+
+
 async def _chamar_gemini(transcricao: str, acao_forcada: str | None = None) -> Interpretacao:
     """Pede ao Gemini a interpretação do texto e valida a resposta. Não confere o catálogo (isso vem depois).
 
@@ -106,7 +118,8 @@ async def _chamar_gemini(transcricao: str, acao_forcada: str | None = None) -> I
             instrucao += f"\n\nA pessoa já disse a intenção no começo do áudio: a ação é {acao_forcada}. Os itens vêm depois da palavra inicial."
         async with asyncio.timeout(30):
             async with genai.Client(api_key=chave).aio as client:
-                resposta = await client.models.generate_content(
+                resposta = await _gerar_com_tentativas(
+                    client,
                     model=os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite"),
                     contents=transcricao,
                     config=types.GenerateContentConfig(
@@ -151,6 +164,8 @@ async def interpretar(entrada: Entrada):
     except (sqlite3.Error, ValidationError) as exc:
         logger.warning("Falha ao conferir o catálogo: %s", exc)
         raise HTTPException(status_code=500, detail="Não foi possível ler o cardápio.")
+    if resultado.acao == "intencao_incerta":
+        return Resposta(acao="pedir_esclarecimento", itens=[], pergunta="Isso é um pedido ou uma reposição?", status="precisa_esclarecimento")
     status = "precisa_esclarecimento" if resultado.acao == "pedir_esclarecimento" else "interpretado"
     return Resposta(**resultado.model_dump(), status=status)
 
@@ -168,10 +183,44 @@ def agente_ativo() -> bool:
     return os.getenv("AGENTE_ATIVO", "true").strip().lower() in ("1", "true", "sim", "yes")
 
 
+_em_andamento: dict[tuple[str, str], asyncio.Future] = {}
+
+
 @app.post("/comandos/audio", response_model=ComandoAudio)
 async def comando_por_audio(
     audio: UploadFile = File(...), chat_id: str | None = Form(None), canal: str = Form("web"),
+    origem_id: str | None = Form(None),
 ):
+    """Áudio -> transcrição -> rascunho. O mesmo áudio do Telegram (chat_id + origem_id) só é processado uma vez:
+    o n8n às vezes executa o fluxo em duplicata e cada cópia transcreveria e responderia de novo."""
+    if not (chat_id and origem_id):
+        return await _processar_audio(audio, chat_id, canal, origem_id)
+    chave = (str(chat_id), str(origem_id))
+    try:
+        existente = await _rascunho_db(rascunhos.por_origem, *chave)
+    except HTTPException:
+        existente = None
+    if existente:
+        logger.info("[AUDIO] repetido: mensagem %s já virou o rascunho %s", origem_id, existente["id"])
+        return ComandoAudio(transcricao=existente["transcricao"], resultado=_para_modelo(existente), duplicado=True)
+    if chave in _em_andamento:
+        logger.info("[AUDIO] repetido: mensagem %s ainda está sendo processada", origem_id)
+        return (await asyncio.shield(_em_andamento[chave])).model_copy(update={"duplicado": True})
+    futuro = asyncio.get_running_loop().create_future()
+    _em_andamento[chave] = futuro
+    try:
+        resposta = await _processar_audio(audio, chat_id, canal, origem_id)
+        futuro.set_result(resposta)
+        return resposta
+    except BaseException as erro:
+        futuro.set_exception(erro)
+        futuro.exception()  # marca como lida: se ninguém esperava, não gera aviso
+        raise
+    finally:
+        _em_andamento.pop(chave, None)
+
+
+async def _processar_audio(audio: UploadFile, chat_id: str | None, canal: str, origem_id: str | None) -> ComandoAudio:
     limite = int(os.getenv("MAX_AUDIO_BYTES", 10 * 1024 * 1024))
     conteudo = await audio.read(limite + 1)
     logger.info(
@@ -207,7 +256,7 @@ async def comando_por_audio(
         return ComandoAudio(transcricao=texto, resultado=None)
 
     logger.info("[AGENTE] enviando o texto ao Gemini")
-    resultado = await criar_rascunho(texto, "telegram" if canal == "telegram" else "web", chat_id)
+    resultado = await criar_rascunho(texto, "telegram" if canal == "telegram" else "web", chat_id, origem_id)
     logger.info("[AGENTE] resultado: %s", _resumo_do_log(resultado))
     return ComandoAudio(transcricao=texto, resultado=resultado)
 
@@ -328,12 +377,32 @@ def _conciliar_para_rascunho(interpretacao: Interpretacao):
         return pedidos.conciliar_para_rascunho(con, interpretacao)
 
 
-async def criar_rascunho(transcricao: str, canal: str = "web", chat_id: str | None = None) -> Rascunho | Resposta:
+async def criar_rascunho(
+    transcricao: str, canal: str = "web", chat_id: str | None = None, origem_id: str | None = None,
+) -> Rascunho | Resposta:
     """Texto -> intenção -> Gemini -> conferência no catálogo -> rascunho. Não grava pedido."""
     acao_forcada, texto = intencao.detectar(transcricao)
     interpretacao = await _chamar_gemini(texto, acao_forcada)
     if interpretacao.acao == "pedir_esclarecimento":
         return Resposta(**interpretacao.model_dump(), status="precisa_esclarecimento")
+    if interpretacao.acao == "intencao_incerta":
+        if acao_forcada:  # a pessoa já disse a ação: a dúvida da IA não vale
+            try:
+                interpretacao = Interpretacao(**{**interpretacao.model_dump(), "acao": acao_forcada})
+            except ValidationError:
+                return Resposta(acao="pedir_esclarecimento", itens=[], status="precisa_esclarecimento",
+                                pergunta="Não entendi as quantidades. Pode repetir?")
+        else:
+            # Sem a palavra inicial e sem pistas: guarda os itens e pergunta com botões (pedido ou reposição/compra).
+            itens = [{"nome": i.nome, "quantidade": i.quantidade, "unidade": i.unidade, "variacao": i.variacao, "id_produto": None}
+                     for i in interpretacao.itens]
+            logger.info("[INTENCAO] incerta, perguntando: %s", [i["nome"] for i in itens])
+            r = await _rascunho_db(
+                rascunhos.criar, canal=canal, chat_id=chat_id, acao="indefinida", itens=itens, duvidas=[],
+                forma_pagamento=interpretacao.forma_pagamento, pago=interpretacao.pago, transcricao=transcricao,
+                origem_id=origem_id,
+            )
+            return _para_modelo(r)
     if acao_forcada and interpretacao.acao != acao_forcada:
         dita = "pedido" if acao_forcada == "registrar_pedido" else "reposição"
         achou = "reposição" if acao_forcada == "registrar_pedido" else "pedido"
@@ -351,6 +420,7 @@ async def criar_rascunho(transcricao: str, canal: str = "web", chat_id: str | No
     r = await _rascunho_db(
         rascunhos.criar, canal=canal, chat_id=chat_id, acao=interpretacao.acao, itens=itens, duvidas=duvidas,
         forma_pagamento=interpretacao.forma_pagamento, pago=interpretacao.pago, transcricao=transcricao,
+        origem_id=origem_id,
     )
     return _para_modelo(r)
 
@@ -368,6 +438,13 @@ async def ver_rascunho(id_rascunho: str, chat_id: str | None = None):
 @app.post("/rascunhos/{id_rascunho}/responder", response_model=Rascunho)
 async def responder_duvida(id_rascunho: str, corpo: RespostaDuvida):
     r = await _rascunho_db(rascunhos.responder, id_rascunho, corpo.indice, corpo.id_produto, corpo.chat_id)
+    return _para_modelo(r)
+
+
+@app.post("/rascunhos/{id_rascunho}/intencao", response_model=Rascunho)
+async def definir_intencao(id_rascunho: str, corpo: EscolhaDeIntencao):
+    """Escolhe "pedido" ou "reposição/compra" quando a pessoa não disse e a IA ficou em dúvida."""
+    r = await _rascunho_db(rascunhos.definir_intencao, id_rascunho, corpo.acao, corpo.chat_id)
     return _para_modelo(r)
 
 
