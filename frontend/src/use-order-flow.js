@@ -80,6 +80,17 @@ export function useOrderFlow(state, transcript) {
     }
   }
 
+  // A pessoa não disse "pedido" nem "reposição" e a IA ficou em dúvida: ela escolhe, sem regravar.
+  async function chooseIntent(acao) {
+    setFlow((f) => ({ ...f, busy: true, error: "" }));
+    try {
+      const draft = await post(`/rascunhos/${draftId}/intencao`, { acao });
+      setFlow((f) => ({ ...f, busy: false, draft, confirmation: "active", automation: "pending" }));
+    } catch (error) {
+      setFlow((f) => ({ ...f, busy: false, error: messageFor(error) }));
+    }
+  }
+
   async function confirm() {
     setFlow((f) => ({ ...f, busy: true, error: "", confirmation: "done", automation: "active" }));
     try {
@@ -115,5 +126,5 @@ export function useOrderFlow(state, transcript) {
     }
   }
 
-  return { ...flow, retry: () => setAttempt((value) => value + 1), answer, confirm, cancel };
+  return { ...flow, retry: () => setAttempt((value) => value + 1), answer, chooseIntent, confirm, cancel };
 }

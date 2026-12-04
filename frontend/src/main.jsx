@@ -24,6 +24,7 @@ function App() {
           onRetry={flow.retry}
           onRecordAgain={toggle}
           onAnswer={flow.answer}
+          onIntent={flow.chooseIntent}
           onConfirm={flow.confirm}
           onCancel={flow.cancel}
         />

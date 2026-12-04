@@ -44,7 +44,7 @@ Perguntas que o projeto precisa responder:
 
 1. A atendente fala por um de dois caminhos: o botão **Gravar áudio** na tela ou uma **nota de voz no Telegram**.
 2. O áudio é **transcrito com Whisper**, sempre em máquina própria: no navegador (tela) ou na API (Telegram). O áudio nunca é enviado a serviços de terceiros. Só o texto segue para a IA.
-3. Se a pessoa **começa o áudio dizendo "Pedido" ou "Reposição"**, essa palavra fixa a ação. Sem ela, quem classifica é a IA.
+3. **A palavra inicial é opcional.** Se a pessoa começa dizendo "Pedido" ou "Reposição" (ou "Compra"), isso fixa a ação. Sem ela, a **IA decide** pela frase ("acabou o café" é reposição; "dois x-tudo" é pedido). Se ainda ficar em dúvida ("dois pães e um queijo"), o bot pergunta com os botões **Pedido** e **Reposição / Compra** e segue com o que já foi dito, sem regravar.
 4. A API envia o texto ao **Gemini** com um prompt estruturado e **enxuto** ([`api-agente/prompt.txt`](api-agente/prompt.txt), sem o catálogo), e a IA responde em **JSON** com a ação e os itens, com o nome dos produtos como foram falados. A API **valida** o JSON (Pydantic). A IA nunca grava nada sozinha.
 5. A API confere cada item no **catálogo** (SQLite) e monta um **rascunho**: itens, valores e total. **Nada é gravado ainda.**
 6. A pessoa vê o resumo e **confirma com um botão** (no Telegram ou na tela). Só então o pedido é gravado no banco, ou a lista de reposição é enviada pelo **n8n** por e-mail.
@@ -107,8 +107,10 @@ flowchart TD
     T2 --> T3["API transcreve com Whisper local"]
     B --> R["POST /rascunhos"]
     T3 --> R
-    R --> P["Palavra inicial 'Pedido' ou 'Reposição'<br/>fixa a ação (senão a IA classifica)"]
+    R --> P["Palavra inicial 'Pedido' ou 'Reposição' (opcional)<br/>fixa a ação; sem ela a IA decide"]
     P --> D["Gemini interpreta e retorna JSON<br/>(Pydantic valida)"]
+    D -->|"Sem pista: pedido ou reposição?"| IN["Rascunho 'aguardando_intencao'<br/>botões Pedido e Reposição / Compra"]
+    IN -->|"Pessoa escolhe"| V
     D -.->|"catálogo vai no prompt"| CAT[("SQLite<br/>catálogo e pedidos")]
     D --> V["API confere cada item no catálogo"]
     V -->|"Dúvida de item"| Q["Rascunho 'aguardando_resposta'<br/>botões com as opções"]
@@ -127,7 +129,7 @@ flowchart TD
 ### Passo a passo
 
 1. **Recebimento.** A tela envia `{"transcricao": "..."}` para `POST /rascunhos`; o Telegram envia o áudio para `POST /comandos/audio`, que transcreve e faz o mesmo.
-2. **Intenção.** [`intencao.py`](api-agente/intencao.py) olha só as duas primeiras palavras: "pedido" fixa pedido; "reposição" e "compra" fixam reposição. Aceita um erro de grafia do Whisper ("Edido"). No meio da frase a palavra não vale. Em pedido, só os produtos de **venda** vão no catálogo do prompt; em reposição vai o catálogo inteiro.
+2. **Intenção (opcional).** [`intencao.py`](api-agente/intencao.py) olha só as duas primeiras palavras: "pedido" fixa pedido; "reposição" e "compra" fixam reposição. Aceita um erro de grafia do Whisper ("Edido"). No meio da frase a palavra não vale. **Sem ela, a IA decide** e, na dúvida real, devolve `intencao_incerta`: a API guarda os itens num rascunho sem ação (`indefinida`) e pergunta com botões; `POST /rascunhos/{id}/intencao` define a ação e só então os itens são conferidos no catálogo (as regras de pedido e de reposição são diferentes). Em pedido, só os produtos de **venda** vão no catálogo do prompt; em reposição vai o catálogo inteiro.
 3. **IA.** A API chama o Gemini com o prompt e o schema JSON, com `temperature=0` e limite de 30 s, e o Pydantic confere as regras (em pedido a quantidade é inteira; em esclarecimento a pergunta é obrigatória). Se a IA discordar da palavra dita, a API pergunta em vez de gravar.
 4. **Catálogo.** O catálogo **não vai no prompt**: quem reconhece o produto é a API, no banco. Isso deixa cada áudio em cerca de **800 tokens** (com o catálogo completo eram ~3.600) e o custo deixa de crescer com o cardápio. A API **confere cada item no banco** ([`pedidos.py`](api-agente/pedidos.py)). Produto reconhecido pelo nome ou apelido vira item. Quando o nome serve para mais de um produto ("suco de laranja" em 400mL e 500mL; "frango com queijo" na tapioca e no sanduíche), ou o produto não existe, vira **dúvida** com as opções mais prováveis ([`catalogo.candidatos`](api-agente/catalogo.py)). O `id_produto` escolhido pela IA só vale se o nome falado não servir também para outros produtos.
 5. **Rascunho.** O que foi entendido fica numa tabela `rascunhos` por **10 minutos**, com itens, valores (do preço de agora) e total. Ela **não é sincronizada** com o Supabase. Estados: aguardando resposta, aguardando confirmação, confirmado, cancelado, expirado e incerto.
@@ -229,6 +231,7 @@ O SQLite continua sendo o banco principal. Com `SUPABASE_URL` e `SUPABASE_SECRET
 | `GET /rascunhos/{id}` | Situação do rascunho. |
 | `POST /rascunhos/{id}/responder` | Resolve uma dúvida escolhendo uma opção (`id_produto`) ou tirando o item (`id_produto` nulo). |
 | `POST /rascunhos/{id}/confirmar` | Grava o pedido ou envia a reposição. Repetir devolve o mesmo resultado. 409 se ainda há dúvida, 410 se expirou, 403 se o chat não for o dono. |
+| `POST /rascunhos/{id}/intencao` | Define "pedido" (`registrar_pedido`) ou "reposição/compra" (`enviar_reposicao`) quando a pessoa não disse e a IA ficou em dúvida. |
 | `POST /rascunhos/{id}/cancelar` | Cancela sem gravar. |
 | `GET /catalogo/categorias`, `POST /catalogo/categorias` | Lista e cria categorias. |
 | `GET /catalogo/produtos?categoria=&q=&inativos=` | Lista produtos com apelidos. |
@@ -309,10 +312,10 @@ docker compose down -v     # para tudo e apaga os dados (recomeça do zero)
 3. Rode `docker compose up --build` e mande qualquer mensagem ao seu bot. Ele responde com o seu `chat_id`, porque ainda não há chats liberados.
 4. Coloque esse número em `TELEGRAM_CHAT_IDS` (vários, separados por vírgula) e rode `docker compose up -d` de novo.
 5. No `.env`, ligue o agente: `AGENTE_ATIVO=true` (e preencha `GEMINI_API_KEY`). Rode `docker compose up -d` de novo.
-6. Mande uma **nota de voz** começando por "**Pedido**" ou "**Reposição**", por exemplo: "Pedido, dois x-tudo e um suco de laranja, pago no Pix". O bot responde com o resumo (itens, valores e total) e os botões **✅ Confirmar** e **❌ Cancelar**.
-7. Se houver dúvida (por exemplo, o tamanho do suco), o bot pergunta com **botões de opção**. Escolha uma, confira o resumo e confirme. O pedido só é gravado no clique em Confirmar.
+6. Mande uma **nota de voz**, por exemplo: "Dois x-tudo e um suco de laranja, pago no Pix" (começar por "Pedido" ou "Reposição" é opcional e ajuda). O bot responde com o resumo (itens, valores e total) e os botões **✅ Confirmar** e **❌ Cancelar**.
+7. Se não ficar claro se é pedido ou reposição, ou houver dúvida de item (por exemplo, o tamanho do suco), o bot pergunta com **botões**. Escolha uma, confira o resumo e confirme. O pedido só é gravado no clique em Confirmar.
 
-O n8n consulta o Telegram a cada 45 segundos (consulta longa, `getUpdates`), o que também entrega os cliques nos botões. Isso evita precisar de uma URL pública com HTTPS, então funciona em qualquer máquina. O custo é um atraso de alguns segundos na resposta (e até 45 s no pior caso). Só **um** n8n pode consultar o mesmo bot.
+O n8n consulta o Telegram a cada 45 segundos (consulta longa, `getUpdates`), o que também entrega os cliques nos botões. Se o n8n repetir uma execução (acontece após reiniciar várias vezes seguidas), o mesmo áudio chega duas vezes: a API o reconhece pelo id da mensagem (`origem_id`), processa **uma só vez** e o n8n não responde de novo. Isso evita precisar de uma URL pública com HTTPS, então funciona em qualquer máquina. O custo é um atraso de alguns segundos na resposta (e até 45 s no pior caso). Só **um** n8n pode consultar o mesmo bot.
 
 Se uma porta estiver ocupada, defina `FRONTEND_PORT`, `N8N_PORT`, `MAILPIT_PORT` ou `API_PORT` no `.env`.
 

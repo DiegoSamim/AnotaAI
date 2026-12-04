@@ -23,6 +23,7 @@ function badge({ state, agent, confirmation, automation, result, draft }) {
   if (automation === "done") return result.acao === "registrar_pedido" ? { text: "Salvo", tone: "done" } : { text: "Enviado", tone: "done" };
   if (draft?.estado === "cancelado") return { text: "Cancelado", tone: "warn" };
   if (confirmation === "active") {
+    if (draft?.estado === "aguardando_intencao") return { text: "Pedido ou reposição?", tone: "warn" };
     return draft?.estado === "aguardando_resposta" ? { text: "Preciso de uma ajuda", tone: "warn" } : { text: "Aguardando confirmação", tone: "warn" };
   }
   if (confirmation === "skipped" && result) return { text: "Precisa de esclarecimento", tone: "warn" };
@@ -33,7 +34,9 @@ function badge({ state, agent, confirmation, automation, result, draft }) {
 function steps({ state, agent, confirmation, automation, result, draft }) {
   const transcription = state === "complete" ? "done" : state === "error" ? "error" : dictating.includes(state) ? "active" : "pending";
   const done = result?.acao === "registrar_pedido" ? "Pedido salvo" : result?.acao === "enviar_reposicao" ? "Reposição enviada" : undefined;
-  const waiting = confirmation === "active" ? (draft?.estado === "aguardando_resposta" ? "Esclareça o item" : "Aguardando você") : undefined;
+  const waiting = confirmation === "active"
+    ? draft?.estado === "aguardando_intencao" ? "Pedido ou reposição?" : draft?.estado === "aguardando_resposta" ? "Esclareça o item" : "Aguardando você"
+    : undefined;
   return [
     { label: "Transcrição", state: transcription },
     { label: "Agente", state: agent },
@@ -59,10 +62,11 @@ function DraftItems({ draft }) {
   );
 }
 
-export function RecordCard({ state, transcript, flow, onRetry, onRecordAgain, onAnswer, onConfirm, onCancel }) {
+export function RecordCard({ state, transcript, flow, onRetry, onRecordAgain, onAnswer, onIntent, onConfirm, onCancel }) {
   const { result, draft, error, uncertain, busy } = flow;
   const tag = badge({ state, ...flow });
   const clarifying = flow.confirmation === "skipped" && result?.status === "precisa_esclarecimento";
+  const choosingIntent = flow.confirmation === "active" && draft?.estado === "aguardando_intencao";
   const asking = flow.confirmation === "active" && draft?.estado === "aguardando_resposta";
   const confirming = flow.confirmation === "active" && draft?.estado === "aguardando_confirmacao";
   const cancelled = draft?.estado === "cancelado";
@@ -93,6 +97,27 @@ export function RecordCard({ state, transcript, flow, onRetry, onRecordAgain, on
             <h3>Precisa de esclarecimento</h3>
             <p>{result.pergunta}</p>
             <button type="button" className="text-button" onClick={onRecordAgain}>Gravar de novo</button>
+          </div>
+        </div>
+      )}
+
+      {draft && choosingIntent && (
+        <div className="record-section" aria-live="polite">
+          <h3>Não ficou claro o que é</h3>
+          <DraftItems draft={draft} />
+          <div className="clarify" role="group" aria-label="Pedido ou reposição">
+            <h3>Isso é um pedido ou uma reposição/compra?</h3>
+            <div className="options">
+              <button type="button" className="option" disabled={busy} onClick={() => onIntent("registrar_pedido")}>
+                <span>É um pedido</span>
+              </button>
+              <button type="button" className="option" disabled={busy} onClick={() => onIntent("enviar_reposicao")}>
+                <span>É uma reposição / compra</span>
+              </button>
+            </div>
+          </div>
+          <div className="actions">
+            <button type="button" className="secondary-action" disabled={busy} onClick={onCancel}>Cancelar</button>
           </div>
         </div>
       )}

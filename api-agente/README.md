@@ -36,7 +36,7 @@ Inicie e configure os serviços conforme [o guia do n8n](../n8n/README.md). Ajus
 
 `POST /comandos/executar` recebe uma interpretação já feita (`{"acao","itens","pergunta","forma_pagamento","pago","transcricao"}`) e a executa sem chamar o Gemini de novo: pedido é gravado no SQLite (422 se um item não estiver no cardápio), reposição é enviada ao n8n. Rejeita `pedir_esclarecimento` com 422. O frontend usa `/interpretar` e depois `/executar`, para mostrar cada etapa da timeline quando ela termina de verdade.
 
-`POST /comandos/audio` recebe um arquivo de áudio (multipart, campo `audio`; `chat_id` e `canal` opcionais), transcreve com `faster-whisper` local e devolve `{"transcricao": "...", "resultado": {...}}`, onde o resultado é um **rascunho** que espera confirmação. Nada é gravado até `POST /rascunhos/{id}/confirmar`. Variáveis em `.env.example`: `WHISPER_MODEL` (tamanho do modelo; padrão `large-v3`, o mais preciso e o mais lento), `WHISPER_COMPUTE`, `WHISPER_PROMPT` (opcional; sem ele, as palavras vêm do catálogo) e `MAX_AUDIO_BYTES`.
+`POST /comandos/audio` recebe um arquivo de áudio (multipart, campo `audio`; `chat_id`, `canal` e `origem_id` opcionais; com `chat_id` e `origem_id`, o mesmo áudio só é processado uma vez e a repetição volta com `duplicado: true`), transcreve com `faster-whisper` local e devolve `{"transcricao": "...", "resultado": {...}}`, onde o resultado é um **rascunho** que espera confirmação. Nada é gravado até `POST /rascunhos/{id}/confirmar`. Variáveis em `.env.example`: `WHISPER_MODEL` (tamanho do modelo; padrão `large-v3`, o mais preciso e o mais lento), `WHISPER_COMPUTE`, `WHISPER_PROMPT` (opcional; sem ele, as palavras vêm do catálogo) e `MAX_AUDIO_BYTES`.
 
 ```sh
 curl -X POST http://127.0.0.1:8000/comandos/audio -F 'audio=@pedido.ogg'
@@ -55,7 +55,7 @@ curl -X POST http://127.0.0.1:8000/rascunhos/<id>/confirmar        # grava; repe
 curl -X POST http://127.0.0.1:8000/rascunhos/<id>/cancelar         # não grava
 ```
 
-- **Intenção** ([`intencao.py`](intencao.py)): "Pedido" ou "Reposição" nas duas primeiras palavras fixam a ação. "Compra" cai em reposição por enquanto.
+- **Intenção** ([`intencao.py`](intencao.py)), opcional: "Pedido" ou "Reposição" nas duas primeiras palavras fixam a ação, e "Compra" cai em reposição por enquanto. Sem a palavra, o Gemini decide; na dúvida real ele devolve `intencao_incerta` e o rascunho fica em `aguardando_intencao`, até `POST /rascunhos/{id}/intencao` (`{"acao":"registrar_pedido"}` ou `{"acao":"enviar_reposicao"}`).
 - **Dúvida** ([`catalogo.candidatos`](catalogo.py)): quando o nome serve para mais de um produto, ou não existe, a API devolve as opções mais prováveis. O `id_produto` da IA só vale se o nome falado não servir também para outros.
 - **Confirmar** é idempotente, devolve 409 se ainda há dúvida, 410 se expirou e 403 se o `chat_id` não for o dono. Se o preço mudou desde o resumo, devolve o rascunho novo para confirmar de novo.
 
