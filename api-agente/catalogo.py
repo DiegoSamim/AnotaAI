@@ -88,6 +88,25 @@ def _palavras_de_conteudo(texto_normalizado: str) -> set[str]:
     return {p for p in texto_normalizado.split() if p not in LIGACOES}
 
 
+def tipo_do_item(con, nome: str) -> str | None:
+    """A palavra principal do que foi dito, se for um tipo de produto do cardápio ("tapioca", "sanduíche").
+
+    Tipo é a primeira palavra que vários produtos de venda têm em comum. Só um item desses pode virar avulso:
+    "tapioca de frango com dois ovos" é uma tapioca montada na hora; "xicara de ar" é erro de transcrição.
+    """
+    palavras = normalizar(nome).split()
+    if not palavras:
+        return None
+    contagem: dict[str, int] = {}
+    for linha in con.execute(
+        "SELECT p.nome FROM produtos p JOIN categorias c USING (id_categoria) WHERE p.ativo = 1 AND c.tipo = 'VENDA'"
+    ):
+        primeira = normalizar(linha["nome"]).split()[:1]
+        if primeira:
+            contagem[primeira[0]] = contagem.get(primeira[0], 0) + 1
+    return palavras[0] if contagem.get(palavras[0], 0) >= 2 else None
+
+
 def candidatos(con, nome: str, limite: int = 4, so_vendaveis: bool = False) -> list[dict]:
     """Produtos que podem ser o que foi dito, quando o nome sozinho não decide.
 

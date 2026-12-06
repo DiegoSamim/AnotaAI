@@ -30,16 +30,21 @@ CREATE TABLE IF NOT EXISTS produto_apelidos (
 CREATE TABLE IF NOT EXISTS pedidos (
     id                     INTEGER PRIMARY KEY,
     id_pedido              TEXT NOT NULL,
-    id_produto             INTEGER NOT NULL REFERENCES produtos (id_produto),
+    -- Nulo no item avulso (fora do cardápio, como uma tapioca montada na hora): vale nome_livre e descricao.
+    id_produto             INTEGER REFERENCES produtos (id_produto),
+    nome_livre             TEXT,
+    descricao              TEXT,
     quantidade             INTEGER NOT NULL CHECK (quantidade > 0),
     -- Preço no momento da venda: mudar o cardápio depois não altera pedidos antigos.
-    valor_unitario_centavos INTEGER NOT NULL CHECK (valor_unitario_centavos >= 0),
-    valor_total_centavos   INTEGER NOT NULL CHECK (valor_total_centavos >= 0),
+    -- Nulo só no item avulso cujo valor ainda não foi informado.
+    valor_unitario_centavos INTEGER CHECK (valor_unitario_centavos >= 0),
+    valor_total_centavos   INTEGER CHECK (valor_total_centavos >= 0),
     data_hora              TEXT NOT NULL,
     forma_pagamento        TEXT CHECK (forma_pagamento IN ('dinheiro', 'pix', 'debito', 'credito')),
     status_pagamento       TEXT NOT NULL DEFAULT 'pendente' CHECK (status_pagamento IN ('pendente', 'pago', 'cancelado')),
     transcricao            TEXT,
-    UNIQUE (id_pedido, id_produto)
+    UNIQUE (id_pedido, id_produto),
+    CHECK (id_produto IS NOT NULL OR nome_livre IS NOT NULL)
 );
 
 CREATE INDEX IF NOT EXISTS idx_pedidos_id_pedido ON pedidos (id_pedido);
@@ -50,10 +55,24 @@ SELECT id_pedido,
        MIN(data_hora)             AS data_hora,
        SUM(valor_total_centavos)  AS total_centavos,
        COUNT(*)                   AS itens,
+       SUM(valor_total_centavos IS NULL) AS itens_sem_valor,
        MAX(forma_pagamento)       AS forma_pagamento,
        MAX(status_pagamento)      AS status_pagamento
 FROM pedidos
 GROUP BY id_pedido;
+
+-- O que a IA não conseguiu resolver no cardápio (item avulso ou sem nenhuma opção), para o dono ver o que falta
+-- cadastrar. Nada daqui vai para o Supabase (sem gatilhos).
+CREATE TABLE IF NOT EXISTS itens_nao_resolvidos (
+    id                   INTEGER PRIMARY KEY,
+    texto_dito           TEXT NOT NULL,
+    transcricao          TEXT,
+    rascunho_id          TEXT,
+    resultado            TEXT NOT NULL CHECK (resultado IN ('avulso', 'sem_opcao')),
+    valor_falado_centavos INTEGER,
+    id_produto_apelido   INTEGER REFERENCES produtos (id_produto),  -- preenchido quando o dono cadastra o apelido
+    criado_em            TEXT NOT NULL
+);
 
 -- Fila de sincronização com o Supabase (backup online). Os gatilhos anotam toda alteração,
 -- inclusive as feitas por fora da API (DBeaver), e sync.py envia a fila em segundo plano.

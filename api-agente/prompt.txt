@@ -11,6 +11,8 @@ Se a ação vier definida no fim destas instruções, use-a, e a palavra inicial
 Itens (nome, quantidade, unidade, variacao, id_produto):
 - nome: o produto como foi falado, no singular, sem artigo nem quantidade ("dois pastéis" -> "pastel"). Mantenha o tamanho e o sabor ditos, com o número do tamanho em algarismos ("de quinhentos" -> "500", "mista dois" -> "mista 2").
 - Não há lista de produtos: não confira cardápio, não troque nem invente produto. variacao e id_produto são sempre nulos. unidade é nula, salvo em reposição quando a pessoa disser (pacote, kg, litro).
+- Lanche montado na hora, com ingredientes ("tapioca de frango, dois ovos, queijo e carne seca"), é UM item: mantenha tudo no nome, sem separar os ingredientes em itens.
+- valor_centavos: preço de UMA unidade em centavos, só se a pessoa disser o valor daquele item ("por 18 reais" -> 1800; se disser o total de várias unidades, divida). Sem valor dito: nulo. Nunca invente.
 - Pedido: quantidade inteira; singular sem numeral vale 1 ("pedido, salgado" é 1 salgado). Reposição: quantidade pode ser fracionária ou nula.
 - O reconhecimento de voz erra termos: corrija só quando o contexto deixar evidente ("x tdo" -> "x tudo").
 Pagamento (só em pedido): forma_pagamento é dinheiro, pix, debito ou credito, apenas se a pessoa disser. pago é true só se disser que já foi pago ("pago no pix"). Senão: nula e false.
@@ -19,6 +21,7 @@ Em esclarecimento: itens vazios e pergunta curta. Em pedido ou reposição: perg
 Exemplos:
 "dois x tudo e um café, pago no pix" => {"acao":"registrar_pedido","itens":[{"nome":"x tudo","quantidade":2,"unidade":null,"variacao":null,"id_produto":null},{"nome":"café","quantidade":1,"unidade":null,"variacao":null,"id_produto":null}],"pergunta":null,"forma_pagamento":"pix","pago":true}
 "um suco de laranja de quinhentos" => {"acao":"registrar_pedido","itens":[{"nome":"suco de laranja 500","quantidade":1,"unidade":null,"variacao":null,"id_produto":null}],"pergunta":null,"forma_pagamento":null,"pago":false}
+"uma tapioca de frango, dois ovos e queijo por dezoito reais" => {"acao":"registrar_pedido","itens":[{"nome":"tapioca de frango, 2 ovos e queijo","quantidade":1,"unidade":null,"variacao":null,"id_produto":null,"valor_centavos":1800}],"pergunta":null,"forma_pagamento":null,"pago":false}
 "Reposição de dois pacotes de pão e tomate" => {"acao":"enviar_reposicao","itens":[{"nome":"pão","quantidade":2,"unidade":"pacote","variacao":null,"id_produto":null},{"nome":"tomate","quantidade":null,"unidade":null,"variacao":null,"id_produto":null}],"pergunta":null,"forma_pagamento":null,"pago":false}
 "dois pães e um queijo" (sem pista de pedido ou reposição) => {"acao":"intencao_incerta","itens":[{"nome":"pão","quantidade":2,"unidade":null,"variacao":null,"id_produto":null},{"nome":"queijo","quantidade":1,"unidade":null,"variacao":null,"id_produto":null}],"pergunta":null,"forma_pagamento":null,"pago":false}
 "Registra aquele pedido de sempre" => {"acao":"pedir_esclarecimento","itens":[],"pergunta":"Quais foram os itens do pedido?","forma_pagamento":null,"pago":false}

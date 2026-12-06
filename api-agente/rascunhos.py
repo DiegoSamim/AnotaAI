@@ -79,6 +79,22 @@ def recalcular(con, r: dict) -> dict:
     return r
 
 
+def registrar_nao_resolvidos(con, r: dict) -> None:
+    """Guarda o que a IA não achou no cardápio (avulso, ou dúvida sem nenhuma opção), para o dono cadastrar depois."""
+    if r["acao"] != "registrar_pedido":
+        return
+    sem_opcao = {d["indice"] for d in r["duvidas"] if not d["opcoes"]}
+    for indice, item in enumerate(r["itens"]):
+        if item.get("avulso") or indice in sem_opcao:
+            dito = item.get("dito") or next((d["dito"] for d in r["duvidas"] if d["indice"] == indice), None) or item["nome"]
+            con.execute(
+                "INSERT INTO itens_nao_resolvidos (texto_dito, transcricao, rascunho_id, resultado, valor_falado_centavos, criado_em)"
+                " VALUES (?, ?, ?, ?, ?, ?)",
+                (dito, r["transcricao"], r["id"], "avulso" if item.get("avulso") else "sem_opcao",
+                 item.get("valor_falado_centavos"), _iso(_agora())),
+            )
+
+
 def por_origem(con, chat_id: str, origem_id: str) -> dict | None:
     """Rascunho já criado para esta mensagem do Telegram, se ainda estiver aberto ou resolvido."""
     linha = con.execute("SELECT * FROM rascunhos WHERE chat_id = ? AND origem_id = ?", (str(chat_id), str(origem_id))).fetchone()
@@ -98,6 +114,7 @@ def criar(con, *, canal: str, chat_id: str | None, acao: str, itens: list[dict],
         "resultado": None, "criado_em": _iso(agora), "expira_em": _iso(agora + validade(canal)), "origem_em": origem_em,
     }
     recalcular(con, r)
+    registrar_nao_resolvidos(con, r)
     con.execute(
         "INSERT INTO rascunhos (id, canal, chat_id, estado, acao, itens_json, duvidas_json, forma_pagamento, pago,"
         " transcricao, total_centavos, criado_em, expira_em, origem_id, origem_em) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
@@ -134,15 +151,23 @@ def obter(con, id_rascunho: str, chat_id: str | None = None, exigir_aberto: bool
     return r
 
 
-def responder(con, id_rascunho: str, indice: int, id_produto: int | None, chat_id: str | None = None) -> dict:
-    """Resolve uma dúvida escolhendo uma das opções, ou remove o item (id_produto nulo)."""
+def responder(con, id_rascunho: str, indice: int, id_produto: int | None, chat_id: str | None = None,
+              avulso: bool = False) -> dict:
+    """Resolve uma dúvida escolhendo uma das opções, registrando como item avulso ou removendo o item (id_produto nulo)."""
     r = obter(con, id_rascunho, chat_id, exigir_aberto=True)
     if r["estado"] != "aguardando_resposta":
         raise ErroRascunho(409, "Não há dúvida para responder neste rascunho.")
     duvida = next((d for d in r["duvidas"] if d["indice"] == indice), None)
     if duvida is None:
         raise ErroRascunho(404, "Essa dúvida já foi respondida.")
-    if id_produto is None:
+    if avulso:
+        if not duvida.get("permite_avulso"):
+            raise ErroRascunho(422, "Este item não pode ser registrado como avulso.")
+        item = r["itens"][indice]
+        pedidos.como_avulso(item)
+        r["duvidas"] = [d for d in r["duvidas"] if d["indice"] != indice]
+        registrar_nao_resolvidos_do_item(con, r, item)
+    elif id_produto is None:
         del r["itens"][indice]
         r["duvidas"] = [
             {**d, "indice": d["indice"] - (1 if d["indice"] > indice else 0)}
@@ -157,6 +182,27 @@ def responder(con, id_rascunho: str, indice: int, id_produto: int | None, chat_i
             raise ErroRascunho(422, "Essa opção não pertence à dúvida.")
         r["itens"][indice]["id_produto"] = id_produto
         r["duvidas"] = [d for d in r["duvidas"] if d["indice"] != indice]
+    recalcular(con, r)
+    _gravar_dados(con, r)
+    return r
+
+
+def registrar_nao_resolvidos_do_item(con, r: dict, item: dict) -> None:
+    con.execute(
+        "INSERT INTO itens_nao_resolvidos (texto_dito, transcricao, rascunho_id, resultado, valor_falado_centavos, criado_em)"
+        " VALUES (?, ?, ?, 'avulso', ?, ?)",
+        (item.get("dito") or item["nome"], r["transcricao"], r["id"], item.get("valor_falado_centavos"), _iso(_agora())),
+    )
+
+
+def informar_valor(con, id_rascunho: str, indice: int, valor_centavos: int, chat_id: str | None = None) -> dict:
+    """Define o valor de uma unidade de um item avulso que ainda está sem valor (ou corrige o que foi falado)."""
+    r = obter(con, id_rascunho, chat_id, exigir_aberto=True)
+    if r["estado"] not in ("aguardando_resposta", "aguardando_confirmacao"):
+        raise ErroRascunho(409, "Este rascunho não aceita mais valor.")
+    if not 0 <= indice < len(r["itens"]) or not r["itens"][indice].get("avulso"):
+        raise ErroRascunho(422, "Só item avulso recebe valor informado.")
+    r["itens"][indice]["valor_falado_centavos"] = valor_centavos
     recalcular(con, r)
     _gravar_dados(con, r)
     return r
@@ -179,7 +225,7 @@ def definir_intencao(con, id_rascunho: str, acao: str, chat_id: str | None = Non
             # "Um café" sem número vale 1. Fracionado não existe em pedido.
             quantidade = 1 if not quantidade or quantidade < 1 else max(1, round(quantidade))
         itens_ia.append({"nome": item["nome"], "quantidade": quantidade, "unidade": item.get("unidade"),
-                         "variacao": item.get("variacao"), "id_produto": None})
+                         "variacao": item.get("variacao"), "id_produto": None, "valor_centavos": item.get("valor_falado_centavos")})
     try:
         interpretacao = Interpretacao(
             acao=acao, itens=itens_ia, pergunta=None, forma_pagamento=r["forma_pagamento"], pago=r["pago"],

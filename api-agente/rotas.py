@@ -142,6 +142,55 @@ async def detalhar_pedido(id_pedido: str):
     return pedido
 
 
+class ValorAvulso(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    valor_unitario_centavos: int = Field(ge=0)
+
+
+@router.patch("/pedidos/itens/{id_linha}/valor")
+async def informar_valor_avulso(id_linha: int, corpo: ValorAvulso):
+    """Informa depois o valor de um item avulso que foi salvo sem valor (ou corrige o que estava errado)."""
+    if not await _consultar(pedidos.atualizar_valor_avulso, id_linha, corpo.valor_unitario_centavos):
+        raise HTTPException(status_code=404, detail="Item avulso não encontrado.")
+    return {"id_linha": id_linha, "valor_unitario_centavos": corpo.valor_unitario_centavos}
+
+
+@router.get("/catalogo/nao-resolvidos")
+async def listar_nao_resolvidos(todos: bool = False):
+    """O que a IA não achou no cardápio (itens avulsos e sem opção). Por padrão, só o que ainda não virou apelido."""
+    def listar(con):
+        sql = "SELECT * FROM itens_nao_resolvidos" + ("" if todos else " WHERE id_produto_apelido IS NULL") + " ORDER BY id DESC"
+        return [dict(l) for l in con.execute(sql)]
+    return await _consultar(listar)
+
+
+class NovoApelidoDoNaoResolvido(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    id_produto: int
+
+
+@router.post("/catalogo/nao-resolvidos/{id_item}/apelido")
+async def promover_a_apelido(id_item: int, corpo: NovoApelidoDoNaoResolvido):
+    """O dono diz que o que foi dito é este produto: o texto vira apelido e passa a ser reconhecido."""
+    def promover(con):
+        item = con.execute("SELECT texto_dito FROM itens_nao_resolvidos WHERE id = ?", (id_item,)).fetchone()
+        if item is None or con.execute("SELECT 1 FROM produtos WHERE id_produto = ?", (corpo.id_produto,)).fetchone() is None:
+            return None
+        apelido = item["texto_dito"].strip()
+        if normalizar(apelido):
+            con.execute("INSERT OR IGNORE INTO produto_apelidos (id_produto, apelido, apelido_norm) VALUES (?, ?, ?)",
+                        (corpo.id_produto, apelido, normalizar(apelido)))
+        con.execute("UPDATE itens_nao_resolvidos SET id_produto_apelido = ? WHERE id = ?", (corpo.id_produto, id_item))
+        return {"id": id_item, "apelido": apelido, "id_produto": corpo.id_produto}
+    try:
+        resultado = await _consultar(promover)
+    except sqlite3.IntegrityError as exc:
+        raise _erro_de_integridade(exc)
+    if resultado is None:
+        raise HTTPException(status_code=404, detail="Item ou produto não encontrado.")
+    return resultado
+
+
 @router.patch("/pedidos/{id_pedido}/pagamento")
 async def atualizar_pagamento(id_pedido: str, pagamento: Pagamento):
     if pagamento.forma_pagamento is None and pagamento.status_pagamento is None:

@@ -55,6 +55,33 @@ def _migrar_rascunhos(con: sqlite3.Connection) -> None:
     )
 
 
+def _migrar_pedidos(con: sqlite3.Connection) -> None:
+    """Itens avulsos: id_produto e os valores passam a aceitar nulo e entram nome_livre e descricao.
+
+    O SQLite não altera NOT NULL, então recria a tabela. Os gatilhos de sincronização disparam na cópia,
+    e essas linhas são apagadas da fila: o Supabase já tem os pedidos antigos.
+    """
+    colunas = {linha[1] for linha in con.execute("PRAGMA table_info(pedidos)")}
+    if not colunas or "nome_livre" in colunas:
+        return
+    limite = con.execute("SELECT COALESCE(MAX(id), 0) FROM sync_pendente").fetchone()[0]
+    con.executescript(
+        "DROP VIEW IF EXISTS pedidos_resumo;"
+        "DROP TRIGGER IF EXISTS sync_pedidos_ins; DROP TRIGGER IF EXISTS sync_pedidos_upd; DROP TRIGGER IF EXISTS sync_pedidos_del;"
+        "DROP INDEX IF EXISTS idx_pedidos_id_pedido; DROP INDEX IF EXISTS idx_pedidos_data_hora;"
+        "ALTER TABLE pedidos RENAME TO pedidos_antiga;"
+    )
+    con.executescript(SCHEMA.read_text(encoding="utf-8"))
+    con.execute(
+        "INSERT INTO pedidos (id, id_pedido, id_produto, quantidade, valor_unitario_centavos, valor_total_centavos,"
+        " data_hora, forma_pagamento, status_pagamento, transcricao)"
+        " SELECT id, id_pedido, id_produto, quantidade, valor_unitario_centavos, valor_total_centavos,"
+        " data_hora, forma_pagamento, status_pagamento, transcricao FROM pedidos_antiga"
+    )
+    con.execute("DELETE FROM sync_pendente WHERE tabela = 'pedidos' AND id > ?", (limite,))
+    con.execute("DROP TABLE pedidos_antiga")
+
+
 def _preparar(path: str) -> None:
     """Cria as tabelas e, só se o arquivo for novo, o cardápio de exemplo.
 
@@ -72,6 +99,7 @@ def _preparar(path: str) -> None:
         _descartar_rascunhos_antigos(con)
         con.executescript(SCHEMA.read_text(encoding="utf-8"))
         _migrar(con)
+        _migrar_pedidos(con)
         _migrar_produtos(con)
         _migrar_rascunhos(con)
         if novo:

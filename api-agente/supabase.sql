@@ -33,15 +33,19 @@ create table if not exists public.produto_apelidos (
 create table if not exists public.pedidos (
     id                      integer primary key,
     id_pedido               text not null,
-    id_produto              integer not null references public.produtos (id_produto),
+    -- Nulo no item avulso (fora do cardápio): vale nome_livre e descricao, e o valor pode faltar.
+    id_produto              integer references public.produtos (id_produto),
+    nome_livre              text,
+    descricao               text,
     quantidade              integer not null check (quantidade > 0),
-    valor_unitario_centavos integer not null check (valor_unitario_centavos >= 0),
-    valor_total_centavos    integer not null check (valor_total_centavos >= 0),
+    valor_unitario_centavos integer check (valor_unitario_centavos >= 0),
+    valor_total_centavos    integer check (valor_total_centavos >= 0),
     data_hora               timestamptz not null,
     forma_pagamento         text check (forma_pagamento in ('dinheiro', 'pix', 'debito', 'credito')),
     status_pagamento        text not null default 'pendente' check (status_pagamento in ('pendente', 'pago', 'cancelado')),
     transcricao             text,
-    unique (id_pedido, id_produto)
+    unique (id_pedido, id_produto),
+    check (id_produto is not null or nome_livre is not null)
 );
 
 create index if not exists idx_pedidos_id_pedido on public.pedidos (id_pedido);
@@ -56,7 +60,8 @@ select id_pedido,
        sum(valor_total_centavos)  as total_centavos,
        count(*)                   as itens,
        max(forma_pagamento)       as forma_pagamento,
-       max(status_pagamento)      as status_pagamento
+       max(status_pagamento)      as status_pagamento,
+       count(*) filter (where valor_total_centavos is null) as itens_sem_valor
 from public.pedidos
 group by id_pedido;
 

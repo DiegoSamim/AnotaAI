@@ -13,6 +13,11 @@ class Item(BaseModel):
     variacao: str | None
     # Produto do catálogo. A API preenche ou confere; o agente só aponta um id da lista que recebeu.
     id_produto: int | None = None
+    # Preço de uma unidade, só se a pessoa o disser no áudio ("por 18 reais"). Vale apenas para item avulso.
+    valor_centavos: int | None = Field(default=None, ge=0)
+    # Item avulso (fora do cardápio, como uma tapioca montada na hora). Preenchidos pela API, nunca pelo agente.
+    avulso: bool = False
+    descricao: str | None = None
 
     @field_validator("quantidade", mode="before")
     @classmethod
@@ -73,11 +78,12 @@ class Resposta(Interpretacao):
 
 
 class LinhaPedido(BaseModel):
-    id_produto: int
+    id_produto: int | None = None  # nulo no item avulso
     nome: str
+    descricao: str | None = None
     quantidade: int
-    valor_unitario_centavos: int
-    valor_total_centavos: int
+    valor_unitario_centavos: int | None = None  # nulo quando o valor do item avulso ainda não foi informado
+    valor_total_centavos: int | None = None
 
 
 class Executado(Interpretacao):
@@ -104,6 +110,7 @@ class Duvida(BaseModel):
     dito: str
     pergunta: str
     opcoes: list[Opcao]
+    permite_avulso: bool = False  # oferece "registrar como item avulso" além das opções do cardápio
 
 
 class ItemRascunho(BaseModel):
@@ -114,6 +121,10 @@ class ItemRascunho(BaseModel):
     id_produto: int | None = None
     valor_unitario_centavos: int | None = None
     valor_total_centavos: int | None = None
+    # Item avulso: fora do cardápio, com os ingredientes em `descricao` e o valor, se foi falado ou informado.
+    avulso: bool = False
+    descricao: str | None = None
+    valor_falado_centavos: int | None = None
 
 
 class Rascunho(BaseModel):
@@ -137,6 +148,15 @@ class RespostaDuvida(BaseModel):
     model_config = ConfigDict(extra="forbid")
     indice: int
     id_produto: int | None = None  # nulo = remover o item
+    avulso: bool = False  # registrar o item como avulso (fora do cardápio)
+    chat_id: str | None = None
+
+
+class ValorDoItem(BaseModel):
+    """Corpo de POST /rascunhos/{id}/valor: o valor de uma unidade de um item avulso."""
+    model_config = ConfigDict(extra="forbid")
+    indice: int
+    valor_centavos: int = Field(ge=0)
     chat_id: str | None = None
 
 

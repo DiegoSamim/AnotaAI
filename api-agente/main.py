@@ -25,7 +25,7 @@ from catalogo import catalogo_para_prompt, vocabulario_para_whisper
 from db import conexao
 from rotas import router
 from schemas import (
-    ComandoAudio, DonoDoRascunho, Duvida, Entrada, Execucao, Executado, Interpretacao, ItemRascunho,
+    ComandoAudio, DonoDoRascunho, ValorDoItem, Duvida, Entrada, Execucao, Executado, Interpretacao, ItemRascunho,
     EscolhaDeIntencao, NovoRascunho, Rascunho, Resposta, RespostaDuvida,
 )
 from transcricao import AudioInvalido, transcrever
@@ -46,6 +46,7 @@ async def ciclo_de_vida(_app):
     bot = telegram.criar_servico(telegram.Servicos(
         processar_audio_bytes=processar_audio_bytes, confirmar=confirmar_rascunho, responder=responder_duvida,
         intencao=definir_intencao, cancelar=cancelar_rascunho,
+        valor=informar_valor,
     ))
     telegram.registrar_servico(bot)
     if bot:
@@ -90,6 +91,14 @@ def _conciliar(interpretacao: Interpretacao) -> Interpretacao:
         except pedidos.ItemDesconhecido as erro:
             logger.info("[CATALOGO] fora do cardápio: %s", erro.nomes)
             return pedidos.esclarecimento(erro)
+
+def _esquema_do_gemini() -> dict:
+    """O esquema da Interpretacao sem os campos que só a API preenche (avulso e descricao do item)."""
+    esquema = Interpretacao.model_json_schema()
+    for campo in ("avulso", "descricao"):
+        esquema["$defs"]["Item"]["properties"].pop(campo, None)
+    return esquema
+
 
 def _sem_entidades_html(interpretacao: Interpretacao) -> Interpretacao:
     """O modelo às vezes devolve "caf&eacute;" em vez de "café". Desfaz isso antes de procurar o produto."""
@@ -139,7 +148,7 @@ async def _chamar_gemini(transcricao: str, acao_forcada: str | None = None) -> I
                     config=types.GenerateContentConfig(
                         system_instruction=instrucao,
                         response_mime_type="application/json",
-                        response_json_schema=Interpretacao.model_json_schema(),
+                        response_json_schema=_esquema_do_gemini(),
                         temperature=0,
                     ),
                 )
@@ -315,8 +324,10 @@ async def gravar_pedido(interpretacao: Interpretacao, transcricao: str | None, d
     except sqlite3.Error as exc:
         logger.warning("Falha ao gravar o pedido %s: %s", id_pedido, exc)
         raise HTTPException(status_code=500, detail="Não foi possível salvar o pedido. Tente novamente.")
-    total = sum(l.valor_total_centavos for l in linhas)
-    logger.info("[PEDIDO] gravado id=%s itens=%d total=%d centavos pagamento=%s", id_pedido, len(linhas), total, status)
+    total = sum(l.valor_total_centavos or 0 for l in linhas)
+    sem_valor = sum(1 for l in linhas if l.valor_total_centavos is None)
+    logger.info("[PEDIDO] gravado id=%s itens=%d total=%d centavos (%d sem valor) pagamento=%s",
+                id_pedido, len(linhas), total, sem_valor, status)
     return Executado(
         **conciliada.model_dump(),
         status="executado",
@@ -460,7 +471,14 @@ async def ver_rascunho(id_rascunho: str, chat_id: str | None = None):
 
 @app.post("/rascunhos/{id_rascunho}/responder", response_model=Rascunho)
 async def responder_duvida(id_rascunho: str, corpo: RespostaDuvida):
-    r = await _rascunho_db(rascunhos.responder, id_rascunho, corpo.indice, corpo.id_produto, corpo.chat_id)
+    r = await _rascunho_db(rascunhos.responder, id_rascunho, corpo.indice, corpo.id_produto, corpo.chat_id, corpo.avulso)
+    return _para_modelo(r)
+
+
+@app.post("/rascunhos/{id_rascunho}/valor", response_model=Rascunho)
+async def informar_valor(id_rascunho: str, corpo: ValorDoItem):
+    """Informa o valor de uma unidade de um item avulso."""
+    r = await _rascunho_db(rascunhos.informar_valor, id_rascunho, corpo.indice, corpo.valor_centavos, corpo.chat_id)
     return _para_modelo(r)
 
 
@@ -480,7 +498,8 @@ def _interpretacao_do_rascunho(r: dict) -> Interpretacao:
     return Interpretacao(
         acao=r["acao"], pergunta=None, forma_pagamento=r["forma_pagamento"], pago=r["pago"],
         itens=[{"nome": i["nome"], "quantidade": i["quantidade"], "unidade": i["unidade"],
-                "variacao": i.get("variacao"), "id_produto": i.get("id_produto")} for i in r["itens"]],
+                "variacao": i.get("variacao"), "id_produto": i.get("id_produto"), "avulso": bool(i.get("avulso")),
+                "descricao": i.get("descricao"), "valor_centavos": i.get("valor_falado_centavos")} for i in r["itens"]],
     )
 
 
