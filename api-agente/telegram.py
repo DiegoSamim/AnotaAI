@@ -21,6 +21,7 @@ from typing import Any, Awaitable, Callable
 import httpx
 from fastapi import APIRouter, HTTPException
 
+import pedidos
 import rascunhos
 import telegram_ui as ui
 from db import conexao
@@ -161,6 +162,7 @@ class ServicoTelegram:
         self.http = httpx.AsyncClient(timeout=httpx.Timeout(espera + 20.0), transport=transporte)
         self.lotes: dict[str, Lote] = {}
         self._acordar = asyncio.Event()
+        self._lote_trava = asyncio.Lock()
         self._tarefas: list[asyncio.Task] = []
         self._cliques: set[asyncio.Task] = set()
         self.processando: dict | None = None
@@ -173,13 +175,13 @@ class ServicoTelegram:
             logger.info("[TELEGRAM] %d áudio(s) que estavam sendo processados voltam para a fila", reabertos)
         for grupo in await asyncio.to_thread(_db, pendentes_por_chat):
             self.lotes[grupo["chat_id"]] = Lote(total=grupo["total"], primeiro=grupo["primeiro"], ultimo=grupo["ultimo"])
+        for chat in list(self.lotes):
+            await self._anunciar_inicio(chat)
         if self.lotes:
             self._acordar.set()
         self._tarefas = [asyncio.create_task(self.receber(), name="telegram-receptor"),
                          asyncio.create_task(self.processar(), name="telegram-processador")]
         logger.info("[TELEGRAM] ligado: consultando o bot sem pausa; chats liberados: %s", sorted(self.chats) or "nenhum")
-        for chat in list(self.lotes):
-            await self._anunciar_inicio(chat)
 
     async def parar(self) -> None:
         for tarefa in [*self._tarefas, *self._cliques]:
@@ -275,19 +277,20 @@ class ServicoTelegram:
             if not atualizacoes:
                 continue
             novos: set[str] = set()
-            for u in atualizacoes:
-                try:
-                    chat = await self._tratar(u)
-                    if chat:
-                        novos.add(chat)
-                except Exception:
-                    logger.exception("[TELEGRAM] falha ao tratar a atualização %s", u.get("update_id"))
-            offset = max(u["update_id"] for u in atualizacoes) + 1
-            await asyncio.to_thread(_db, gravar_offset, offset)  # só depois de os áudios estarem na fila
-            if novos:
-                self._acordar.set()
+            async with self._lote_trava:  # o processador espera: o aviso do lote sai antes da primeira resposta
+                for u in atualizacoes:
+                    try:
+                        chat = await self._tratar(u)
+                        if chat:
+                            novos.add(chat)
+                    except Exception:
+                        logger.exception("[TELEGRAM] falha ao tratar a atualização %s", u.get("update_id"))
+                offset = max(u["update_id"] for u in atualizacoes) + 1
+                await asyncio.to_thread(_db, gravar_offset, offset)  # só depois de os áudios estarem na fila
                 for chat in novos:
                     await self._anunciar_inicio(chat)
+            if novos:
+                self._acordar.set()
 
     async def _tratar(self, u: dict) -> str | None:
         """Trata uma atualização. Devolve o chat quando entrou um áudio na fila."""
@@ -310,7 +313,9 @@ class ServicoTelegram:
                 return None
             if texto.startswith("/"):
                 await asyncio.to_thread(_db, limpar_valor_esperado, chat)
-            if texto.startswith("/pendentes"):
+            if texto.startswith("/pagamentos"):
+                await self._mostrar_pagamentos(chat)
+            elif texto.startswith("/pendentes"):
                 await self._mostrar_pendentes(chat, so_com_duvida=False)
             else:
                 await self.enviar(chat, ui.AJUDA, responder_a=m["message_id"])
@@ -358,7 +363,8 @@ class ServicoTelegram:
 
     async def processar(self) -> None:
         while True:
-            item = await asyncio.to_thread(_db, pegar_proximo)
+            async with self._lote_trava:
+                item = await asyncio.to_thread(_db, pegar_proximo)
             if not item:
                 await self._concluir_lotes()
                 self._acordar.clear()
@@ -486,6 +492,8 @@ class ServicoTelegram:
                     lote.total += 1
                     self._acordar.set()
                 return {"toast": "", "alerta": False, "editar": ok, "teclado": [], "texto": "🔁 Tentando de novo…" if ok else ""}
+            if tipo == "g":
+                return await self._pagar(info)
             if tipo == "a":
                 return await self._confirmar_todos(chat)
             if tipo == "p":
@@ -518,6 +526,36 @@ class ServicoTelegram:
             logger.exception("[TELEGRAM] falha ao tratar o clique %s", info)
             return ui.atualizacao_do_clique(None, (500, "Não consegui agora. Tente de novo."))
 
+    async def _pagar(self, info: dict) -> dict:
+        """Clique nos botões de pagamento: marca como pago na forma escolhida, ou deixa pendente ("ainda não pagou")."""
+        def aplicar(con):
+            if info["forma"] is not None:
+                pedidos.atualizar_pagamento(con, info["id_pedido"], info["forma"], "pago")
+            return pedidos.detalhar(con, info["id_pedido"])
+        try:
+            detalhe = await asyncio.to_thread(_db, aplicar)
+        except pedidos.PagamentoInvalido as erro:
+            return ui.atualizacao_do_clique(None, (erro.status, str(erro)))
+        if detalhe is None:
+            return ui.atualizacao_do_clique(None, (404, "Pedido não encontrado."))
+        texto = ui.texto_executado(ui.executado_do_pedido(detalhe))
+        if info["forma"] is None:
+            texto += "\n\n⏳ Pagamento pendente. Marque quando receber, em /pagamentos."
+            return {"toast": "", "alerta": False, "editar": True, "texto": texto, "teclado": []}
+        return {"toast": f"Pago no {ui.NOME_DA_FORMA[info['forma']]}", "alerta": False, "editar": True, "texto": texto, "teclado": []}
+
+    async def _mostrar_pagamentos(self, chat: str) -> None:
+        lista, total = await asyncio.to_thread(_db, pedidos.pendentes_de_pagamento, 10)
+        if not lista:
+            await self.enviar(chat, "Nenhum pedido aguardando pagamento. 👍")
+            return
+        for detalhe in lista:
+            titulo = f"🕐 Pedido das {ui.hora_local(detalhe['data_hora'])}"
+            await self.enviar(chat, ui.texto_executado(ui.executado_do_pedido(detalhe), titulo),
+                              ui.teclado_pagamento(detalhe["id_pedido"], adiar=False))
+        if total > len(lista):
+            await self.enviar(chat, f"… e mais {total - len(lista)}. Marque estes e use /pagamentos de novo.")
+
     async def _confirmar_todos(self, chat: str) -> dict:
         """Confirma, um por um, os rascunhos deste chat que estão prontos e sem dúvida."""
         abertos = await asyncio.to_thread(_db, rascunhos.abertos, chat)
@@ -537,6 +575,9 @@ class ServicoTelegram:
             texto += f" {falhas} não deu certo, veja em /pendentes."
         if com_duvida:
             texto += f"\n🔎 {com_duvida} ainda {'precisa' if com_duvida == 1 else 'precisam'} de você."
+        a_pagar = (await asyncio.to_thread(_db, pedidos.pendentes_de_pagamento, 0))[1]
+        if a_pagar:
+            texto += f"\n💲 {a_pagar} {'pedido aguarda' if a_pagar == 1 else 'pedidos aguardam'} pagamento: use /pagamentos."
         logger.info("[TELEGRAM] confirmar todos: %d confirmados, %d falhas", confirmados, falhas)
         return {"toast": f"{confirmados} confirmados", "alerta": False, "editar": True, "texto": texto,
                 "teclado": ui.teclado_fim_da_fila(0, com_duvida)}

@@ -5,6 +5,7 @@ callback_data (limite do Telegram: 64 bytes):
     x:<id>                    cancelar o rascunho
     r:<id>:<indice>:<produto> responder uma dúvida de item (produto 0 = tirar o item, -1 = item avulso)
     v:<id>:<indice>           informar o valor de um item avulso (o valor vem na próxima mensagem de texto)
+    g:<id_pedido>:<d|p|b|c|n> pagamento: dinheiro, pix, débito, crédito ou "ainda não pagou" (n)
     i:<id>:p | i:<id>:r       definir a ação: pedido ou reposição/compra
     t:<fila_id>               tentar de novo um áudio que falhou
     a:lote                    confirmar todos os rascunhos sem dúvida
@@ -17,7 +18,8 @@ from zoneinfo import ZoneInfo
 
 AJUDA = (
     "Mande um áudio com o pedido ou com a lista de reposição/compra. "
-    "Se quiser, comece dizendo “Pedido” ou “Reposição”. Use /pendentes para ver o que ainda espera você."
+    "Se quiser, comece dizendo “Pedido” ou “Reposição”. Use /pendentes para ver o que ainda espera você "
+    "e /pagamentos para marcar os pedidos que ainda não foram pagos."
 )
 
 
@@ -35,10 +37,31 @@ def brl(centavos: int) -> str:
     return f"R$ {inteiro:,}".replace(",", ".") + f",{resto:02d}"
 
 
+FORMAS = {"d": ("dinheiro", "💵 Dinheiro"), "p": ("pix", "📱 Pix"), "b": ("debito", "💳 Débito"), "c": ("credito", "💳 Crédito")}
+NOME_DA_FORMA = {"dinheiro": "dinheiro", "pix": "Pix", "debito": "débito", "credito": "crédito"}
+
+
+def teclado_pagamento(id_pedido: str, adiar: bool = True) -> list[list[dict]]:
+    """Botões para dizer como foi pago. "Ainda não pagou" só aparece logo depois de registrar o pedido."""
+    linhas = [[{"text": rotulo, "callback_data": f"g:{id_pedido}:{letra}"} for letra, (_, rotulo) in list(FORMAS.items())[i:i + 2]]
+              for i in (0, 2)]
+    if adiar:
+        linhas.append([{"text": "⏳ Ainda não pagou", "callback_data": f"g:{id_pedido}:n"}])
+    return linhas
+
+
+def executado_do_pedido(detalhe: dict) -> dict:
+    """Um pedido do banco (pedidos.detalhar) no formato que texto_executado conhece."""
+    return {"acao": "registrar_pedido", "referencia": detalhe["id_pedido"], "total_centavos": detalhe["total_centavos"],
+            "status_pagamento": detalhe["status_pagamento"], "forma_pagamento": detalhe["forma_pagamento"],
+            "linhas": [{"nome": i["nome"], "descricao": i.get("descricao"), "quantidade": i["quantidade"],
+                        "valor_total_centavos": i["valor_total_centavos"]} for i in detalhe["itens"]]}
+
+
 def pagamento_texto(r: dict) -> str:
     if r.get("pago") or r.get("status_pagamento") == "pago":
         forma = r.get("forma_pagamento")
-        return f"pago no {forma}" if forma else "pago"
+        return f"pago no {NOME_DA_FORMA.get(forma, forma)}" if forma else "pago"
     return "pagamento pendente"
 
 
@@ -132,7 +155,7 @@ def teclado_rascunho(r: dict) -> list[list[dict]]:
     return linhas
 
 
-def texto_executado(e: dict) -> str:
+def texto_executado(e: dict, titulo: str = "✅ Pedido registrado") -> str:
     if e["acao"] == "registrar_pedido":
         linhas = "\n".join(
             f"• {l['quantidade']}x {nome_do_item(l)} — "
@@ -141,7 +164,7 @@ def texto_executado(e: dict) -> str:
         sem_valor = sum(1 for l in e["linhas"] if l.get("valor_total_centavos") is None)
         total = (f"Total parcial: {brl(e['total_centavos'])} (falta o valor de {sem_valor} "
                  f"{'item' if sem_valor == 1 else 'itens'})") if sem_valor else f"Total: {brl(e['total_centavos'])}"
-        return f"✅ Pedido registrado\n\n{linhas}\n\n{total} ({pagamento_texto(e)})\nReferência: {e['referencia']}"
+        return f"{titulo}\n\n{linhas}\n\n{total} ({pagamento_texto(e)})\nReferência: {e['referencia']}"
     return "✅ Lista de reposição enviada\n\n" + "\n".join(linha_item(i, False) for i in e["itens"])
 
 
@@ -162,6 +185,8 @@ def atualizacao_do_clique(modelo: dict | None, erro: tuple[int, object] | None =
             saida.update(toast=mensagem, alerta=True)
     elif modelo.get("status") == "executado":
         saida.update(editar=True, texto=texto_executado(modelo), toast="Confirmado!")
+        if modelo["acao"] == "registrar_pedido" and modelo.get("status_pagamento") == "pendente":
+            saida["teclado"] = teclado_pagamento(modelo["referencia"])
     elif modelo.get("estado") == "cancelado":
         saida.update(editar=True, texto="❌ Cancelado. Nada foi registrado.")
     else:
@@ -218,6 +243,8 @@ def interpretar_callback(data: str) -> dict | None:
             return {"tipo": "r", "id": partes[1], "indice": int(partes[2]), "produto": int(partes[3])}
         if tipo == "i" and len(partes) == 3 and partes[2] in ("p", "r"):
             return {"tipo": "i", "id": partes[1], "acao": "registrar_pedido" if partes[2] == "p" else "enviar_reposicao"}
+        if tipo == "g" and len(partes) == 3 and partes[2] in ("d", "p", "b", "c", "n"):
+            return {"tipo": "g", "id_pedido": partes[1], "forma": FORMAS[partes[2]][0] if partes[2] != "n" else None}
         if tipo == "v" and len(partes) == 3:
             return {"tipo": "v", "id": partes[1], "indice": int(partes[2])}
         if tipo == "t" and len(partes) == 2:
