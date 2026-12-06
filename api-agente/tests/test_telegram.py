@@ -544,6 +544,56 @@ class IntegracaoComAApiTests(BaseBot):
             self.assertEqual(con.execute("SELECT data_hora, valor_total_centavos FROM pedidos").fetchone()[:], ("2026-12-03T14:32:00+00:00", 4400))
             self.assertEqual(con.execute("SELECT origem_id, estado FROM rascunhos").fetchone()[:], ("11", "confirmado"))
 
+    async def test_item_avulso_sem_valor_pergunta_o_valor_e_grava_com_ele(self):
+        import main
+        from schemas import Interpretacao
+        with conexao() as con:  # "tapioca" só é um tipo do cardápio quando há mais de um produto com a palavra
+            categoria = con.execute("SELECT id_categoria FROM categorias WHERE nome = 'Lanches'").fetchone()[0]
+            con.execute("INSERT INTO produtos (nome, valor_centavos, id_categoria) VALUES ('Tapioca de Coco', 1200, ?)", (categoria,))
+        pedido = Interpretacao(acao="registrar_pedido", pergunta=None, itens=[
+            {"nome": "tapioca de frango, 2 ovos e queijo", "quantidade": 1, "unidade": None, "variacao": None}])
+        self.servicos = telegram.Servicos(
+            processar_audio_bytes=main.processar_audio_bytes, confirmar=main.confirmar_rascunho, responder=main.responder_duvida,
+            intencao=main.definir_intencao, cancelar=main.cancelar_rascunho, valor=main.informar_valor)
+        self.tg.empurrar(u_audio(1, 11, unix(14, 32)))
+        with patch.dict("os.environ", {"AGENTE_ATIVO": "true"}), \
+             patch("main.transcrever", new=AsyncMock(return_value="uma tapioca de frango, dois ovos e queijo")), \
+             patch("main._chamar_gemini", new=AsyncMock(return_value=pedido)):
+            await self.rodar(self.novo_servico())
+            await self.esperar(lambda: self.tg.de("sendMessage"))
+            resumo = self.tg.de("sendMessage")[0]
+            self.assertIn("• 1x Tapioca (frango, 2 ovos e queijo) — valor a informar", resumo["text"])
+            botoes = [b["callback_data"] for l in resumo["reply_markup"]["inline_keyboard"] for b in l]
+            self.assertEqual(botoes[0].split(":")[0], "v")
+            self.tg.empurrar(u_clique(2, botoes[0], cb_id="v1"))
+            await self.esperar(lambda: len(self.tg.de("sendMessage")) == 2)
+            self.assertIn("Qual o valor de uma unidade de Tapioca (frango, 2 ovos e queijo)?", self.textos()[1])
+            self.tg.empurrar(u_texto(3, "dezoito"))  # não é um valor: continua esperando
+            await self.esperar(lambda: len(self.tg.de("sendMessage")) == 3)
+            self.assertIn("Não entendi o valor", self.textos()[2])
+            self.tg.empurrar(u_texto(4, "R$ 18,00", message_id=501))
+            await self.esperar(lambda: len(self.tg.de("sendMessage")) == 4)
+            novo_resumo = self.tg.de("sendMessage")[3]
+            self.assertIn("— R$ 18,00", novo_resumo["text"])
+            self.assertIn("Total: R$ 18,00", novo_resumo["text"])
+            self.assertEqual([b["callback_data"][0] for l in novo_resumo["reply_markup"]["inline_keyboard"] for b in l], ["c", "x"])
+            self.tg.empurrar(u_clique(5, novo_resumo["reply_markup"]["inline_keyboard"][0][0]["callback_data"], cb_id="c1"))
+            await self.esperar(lambda: self.tg.de("editMessageText"))
+        with conexao() as con:
+            linha = con.execute("SELECT id_produto, nome_livre, descricao, valor_total_centavos, data_hora FROM pedidos").fetchone()
+            self.assertEqual(tuple(linha), (None, "Tapioca", "frango, 2 ovos e queijo", 1800, "2026-12-03T14:32:00+00:00"))
+            self.assertIsNone(con.execute("SELECT valor FROM telegram_estado WHERE chave LIKE 'valor:%'").fetchone())
+
+    async def test_comando_cancela_a_espera_do_valor(self):
+        with conexao() as con:
+            telegram.esperar_valor(con, str(CHAT), "ab12cd34", 0)
+        self.servicos.valor = AsyncMock()
+        self.tg.empurrar(u_texto(1, "/pendentes"), u_texto(2, "18", message_id=501))
+        await self.rodar(self.novo_servico())
+        await self.esperar(lambda: len(self.tg.de("sendMessage")) == 2)
+        self.servicos.valor.assert_not_awaited()  # o 18 virou uma mensagem comum (ajuda), não um valor
+        self.assertEqual(self.textos()[1], ui.AJUDA)
+
 
 if __name__ == "__main__":
     unittest.main()

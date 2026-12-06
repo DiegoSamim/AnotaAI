@@ -136,6 +136,15 @@ flowchart TD
 6. **Confirmação.** `POST /rascunhos/{id}/confirmar` grava o pedido (uma linha por produto, com o preço do momento) ou envia a reposição ao n8n, que confirma com o mesmo `comando_id`. É **idempotente**: clicar duas vezes devolve o mesmo resultado. Se o preço mudou desde o resumo, a API mostra o valor novo e pede para confirmar de novo. No Telegram, só o chat dono do rascunho pode confirmar.
 7. **Resposta.** A tela e o bot mostram os itens, o total, a situação do pagamento e a referência do pedido.
 
+### Itens fora do cardápio (avulsos)
+
+Um lanche montado na hora, como "uma tapioca de frango, dois ovos, queijo e carne seca por dezoito reais", não está no cardápio. Se a palavra principal é um **tipo do cardápio** (a primeira palavra que vários produtos têm em comum, como "tapioca" ou "sanduíche"), a API registra o item como **avulso**: nome "Tapioca", **descrição** com os ingredientes e, se o áudio disse o valor, esse valor (preço de uma unidade). Palavra que não é tipo do cardápio (erro de transcrição, produto que não existe) continua sendo dúvida, para não aceitar lixo.
+
+- Quando o pedido parece um produto do cardápio, mas não é igual, a dúvida traz também o botão **➕ Registrar como item avulso**.
+- Sem valor falado, o resumo mostra "valor a informar" e o **total parcial**. Dá para **salvar assim** e informar depois: no Telegram, pelo botão **💲 Informar valor** (responda só com o número, como 18 ou 18,50); na API, por `POST /rascunhos/{id}/valor` (antes de confirmar) ou `PATCH /pedidos/itens/{id_linha}/valor` (pedido já gravado).
+- Tudo o que a IA não achou no cardápio fica em `itens_nao_resolvidos` (`GET /catalogo/nao-resolvidos`). `POST /catalogo/nao-resolvidos/{id}/apelido` transforma o que foi dito em apelido de um produto, e ele passa a ser reconhecido nos próximos áudios.
+- No banco, `pedidos.id_produto` fica nulo no item avulso, que usa `nome_livre` e `descricao`; `pedidos_resumo.itens_sem_valor` conta os itens sem valor. Bancos antigos são migrados sozinhos, e o Supabase precisa do `alter table` de [`supabase.sql`](api-agente/supabase.sql).
+
 ### Contrato de dados
 
 Saída da IA (e entrada do `/comandos/executar`):
@@ -229,7 +238,8 @@ O SQLite continua sendo o banco principal. Com `SUPABASE_URL` e `SUPABASE_SECRET
 | `POST /comandos/audio` | Recebe um arquivo de áudio (campo `audio`, mais `chat_id` e `canal` opcionais), transcreve e devolve `{transcricao, resultado}`, onde `resultado` é um **rascunho** esperando confirmação (nada é gravado). Erros: 413 (grande demais), 415 (formato ilegível), 422 (vazio ou sem fala). |
 | `POST /rascunhos` | Texto para rascunho (é o que a tela usa). Devolve o rascunho ou um pedido de esclarecimento. |
 | `GET /rascunhos/{id}` | Situação do rascunho. |
-| `POST /rascunhos/{id}/responder` | Resolve uma dúvida escolhendo uma opção (`id_produto`) ou tirando o item (`id_produto` nulo). |
+| `POST /rascunhos/{id}/responder` | Resolve uma dúvida escolhendo uma opção (`id_produto`), registrando como item avulso (`avulso: true`) ou tirando o item (`id_produto` nulo). |
+| `POST /rascunhos/{id}/valor` | Informa o valor de uma unidade de um item avulso (`indice`, `valor_centavos`). |
 | `POST /rascunhos/{id}/confirmar` | Grava o pedido ou envia a reposição. Repetir devolve o mesmo resultado. 409 se ainda há dúvida, 410 se expirou, 403 se o chat não for o dono. |
 | `POST /rascunhos/{id}/intencao` | Define "pedido" (`registrar_pedido`) ou "reposição/compra" (`enviar_reposicao`) quando a pessoa não disse e a IA ficou em dúvida. |
 | `POST /rascunhos/{id}/cancelar` | Cancela sem gravar. |
@@ -238,6 +248,8 @@ O SQLite continua sendo o banco principal. Com `SUPABASE_URL` e `SUPABASE_SECRET
 | `POST /catalogo/produtos`, `PATCH /catalogo/produtos/{id}` | Cria e altera produto (preço, apelidos, `ativo`). Sem autenticação nesta fase. |
 | `GET /pedidos?de=&ate=&status=` | Resumo dos pedidos (total, itens, pagamento). |
 | `GET /pedidos/{id_pedido}` | Itens e valores de um pedido. |
+| `PATCH /pedidos/itens/{id_linha}/valor` | Informa ou corrige o valor de um item avulso já gravado. |
+| `GET /catalogo/nao-resolvidos`, `POST /catalogo/nao-resolvidos/{id}/apelido` | Lista o que a IA não achou no cardápio e o promove a apelido de um produto. |
 | `PATCH /pedidos/{id_pedido}/pagamento` | Marca forma e status do pagamento (`pendente`, `pago`, `cancelado`). |
 | `GET /sincronizacao` | Situação do backup: pendências, última sincronização e último erro. |
 | `POST /sincronizacao/executar`, `POST /sincronizacao/completa` | Envia a fila agora, ou reenvia o banco inteiro. |
@@ -418,7 +430,7 @@ Webhook → Escolher ação → (Enviar reposição → Confirmar reposição) o
 - [x] Entrada por **nota de voz no Telegram**: a API recolhe os áudios do dia ao ligar, processa em fila (Whisper local + Gemini), responde com botões na hora e grava o pedido com a hora do áudio.
 - [x] Backup online no Supabase, com fila local e reenvio automático.
 - [x] **Confirmação antes de gravar** (rascunho com itens, valores e total), **dúvidas com botões** de opção e **intenção falada** ("Pedido" ou "Reposição" no começo do áudio), no Telegram e na tela.
-- [x] Testes automatizados da API (180 testes, incluindo o bot com um Telegram simulado).
+- [x] Testes automatizados da API (205 testes, incluindo o bot com um Telegram simulado).
 
 Verificado: o fluxo de rascunho com **Whisper large-v3 e Gemini reais**, por áudio sintético, na API (dúvida de tamanho, escolha da opção, confirmar duas vezes sem duplicar, cancelar, chat errado, reposição com e-mail no Mailpit e pedido no Supabase); a tela no Chromium, com a API simulada; e o bot do Telegram com um Telegram simulado (fila, reinício no meio, cliques, erros). O bot real foi validado com a fila (acúmulo do dia, botões imediatos, reinício no meio, hora do áudio no pedido). O plano gratuito do Gemini limita a 15 requisições por minuto e 500 por dia.
 
