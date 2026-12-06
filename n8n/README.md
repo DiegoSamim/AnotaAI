@@ -4,7 +4,7 @@ O n8n recebe da API os comandos de **reposição** e envia o e-mail. Os **pedido
 
 > **Usando `docker compose up --build` na raiz?** Então nada abaixo é necessário. O n8n cria a conta local (`admin@anotaai.local` / `Anotaai123`), a credencial SMTP e publica os fluxos sozinho (reimportando-os quando o arquivo muda), usando os arquivos de [`setup/`](setup/) e o script [`docker/n8n-entrypoint.sh`](../docker/n8n-entrypoint.sh). Este guia serve para configurar à mão ou entender cada passo.
 
-O fluxo [`telegram.json`](telegram.json) recebe notas de voz pelo Telegram, chama a API em `/comandos/audio` e responde com o resumo do pedido e **botões** (Confirmar, Cancelar e opções de dúvida). O clique volta pelo mesmo `getUpdates` (`callback_query`) e chama `/rascunhos/{id}/confirmar`, `/cancelar` ou `/responder`; depois o fluxo responde ao Telegram e edita a mensagem. Ele só é importado se `TELEGRAM_BOT_TOKEN` estiver definido. Veja o passo a passo no [README principal](../README.md#receber-áudios-pelo-telegram-opcional).
+O Telegram não passa mais pelo n8n: a própria API recolhe os áudios do dia, processa em fila e responde aos botões na hora (veja o [README principal](../README.md#receber-áudios-pelo-telegram-opcional)). Se este volume ainda tiver o workflow antigo `anotaai-telegram`, o entrypoint o despublica.
 
 ## 1. Iniciar os serviços
 

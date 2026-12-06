@@ -1,4 +1,5 @@
 import asyncio
+import secrets
 import tempfile
 import unittest
 from pathlib import Path
@@ -366,6 +367,76 @@ class AudioRepetidoTests(unittest.IsolatedAsyncioTestCase):
             async with self.cliente() as cliente:
                 nova = await self.enviar(cliente)  # a mesma mensagem pode ser tentada de novo
         self.assertEqual((nova.status_code, nova.json()["duplicado"]), (200, False))
+
+
+class HoraDoAudioTests(unittest.TestCase):
+    """O áudio chega durante o dia e o pedido é confirmado à noite: a data do pedido é a do áudio."""
+
+    def setUp(self):
+        pasta = tempfile.TemporaryDirectory()
+        self.addCleanup(pasta.cleanup)
+        env = patch.dict("os.environ", {"DB_PATH": str(Path(pasta.name) / "teste.db"), "SUPABASE_URL": "", "SUPABASE_SECRET_KEY": ""})
+        env.start()
+        self.addCleanup(env.stop)
+        self.cliente = TestClient(app)
+
+    def criar_direto(self, canal="telegram", origem_em="2026-12-03T14:32:00+00:00"):
+        with conexao() as con:
+            id_produto = con.execute("SELECT id_produto FROM produtos WHERE nome = 'X-Tudo'").fetchone()[0]
+            return rascunhos.criar(
+                con, canal=canal, chat_id="111", acao="registrar_pedido", duvidas=[], forma_pagamento=None, pago=False,
+                itens=[{"nome": "X-Tudo", "quantidade": 1, "unidade": None, "variacao": None, "id_produto": id_produto}],
+                transcricao="pedido do dia", origem_id=secrets.token_hex(3), origem_em=origem_em,
+            )
+
+    def test_pedido_confirmado_a_noite_leva_a_hora_do_audio(self):
+        r = self.criar_direto()
+        self.assertEqual(self.cliente.post(f"/rascunhos/{r['id']}/confirmar", json={"chat_id": "111"}).status_code, 200)
+        with conexao() as con:
+            self.assertEqual(con.execute("SELECT data_hora FROM pedidos").fetchone()[0], "2026-12-03T14:32:00+00:00")
+
+    def test_sem_hora_do_audio_vale_o_momento_da_confirmacao(self):
+        r = self.criar_direto(canal="web", origem_em=None)
+        self.cliente.post(f"/rascunhos/{r['id']}/confirmar")
+        with conexao() as con:
+            self.assertGreater(con.execute("SELECT data_hora FROM pedidos").fetchone()[0], "2026-12-04")
+
+    def test_validade_do_rascunho_depende_do_canal(self):
+        from datetime import datetime
+        def duracao(r):
+            return datetime.fromisoformat(r["expira_em"]) - datetime.fromisoformat(r["criado_em"])
+        self.assertEqual(duracao(self.criar_direto(canal="web")).total_seconds(), 10 * 60)
+        self.assertEqual(duracao(self.criar_direto(canal="telegram")).total_seconds(), 24 * 3600)
+        with patch.dict("os.environ", {"RASCUNHO_VALIDADE_HORAS": "6"}):
+            self.assertEqual(duracao(self.criar_direto(canal="telegram")).total_seconds(), 6 * 3600)
+
+
+class AudioEmBytesTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        pasta = tempfile.TemporaryDirectory()
+        self.addCleanup(pasta.cleanup)
+        env = patch.dict("os.environ", {"DB_PATH": str(Path(pasta.name) / "teste.db"), "AGENTE_ATIVO": "true",
+                                        "SUPABASE_URL": "", "SUPABASE_SECRET_KEY": ""})
+        env.start()
+        self.addCleanup(env.stop)
+
+    async def test_processa_bytes_e_guarda_a_hora_do_audio_no_rascunho(self):
+        import main
+        with patch("main.transcrever", new=AsyncMock(return_value="dois x tudo")), \
+             patch("main._chamar_gemini", new=AsyncMock(return_value=pedido(item("x tudo", 2)))):
+            resposta = await main.processar_audio_bytes(b"audio", "a.oga", "audio/ogg", "111", "telegram", "35", "2026-12-03T09:10:00+00:00")
+        self.assertEqual((resposta.transcricao, resposta.resultado.estado), ("dois x tudo", "aguardando_confirmacao"))
+        with conexao() as con:
+            self.assertEqual(rascunhos.obter(con, resposta.resultado.id)["origem_em"], "2026-12-03T09:10:00+00:00")
+
+    async def test_audio_vazio_ou_grande_demais_e_recusado(self):
+        import main
+        with self.assertRaises(HTTPException) as vazio:
+            await main.processar_audio_bytes(b"", "a.oga", "audio/ogg", "111", "telegram", "36")
+        self.assertEqual(vazio.exception.status_code, 422)
+        with patch.dict("os.environ", {"MAX_AUDIO_BYTES": "3"}), self.assertRaises(HTTPException) as grande:
+            await main.processar_audio_bytes(b"12345", "a.oga", "audio/ogg", "111", "telegram", "37")
+        self.assertEqual(grande.exception.status_code, 413)
 
 
 class TentativasDoGeminiTests(unittest.IsolatedAsyncioTestCase):

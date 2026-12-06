@@ -40,7 +40,7 @@ class AudioTests(unittest.TestCase):
         corpo = resposta.json()
         self.assertEqual(corpo["transcricao"], "um x duplo")
         self.assertEqual((corpo["resultado"]["status"], corpo["resultado"]["estado"]), ("rascunho", "aguardando_confirmacao"))
-        self.assertEqual(criar.await_args.args, ("um x duplo", "telegram", "123", None))
+        self.assertEqual(criar.await_args.args, ("um x duplo", "telegram", "123", None, None))
 
     def test_esclarecimento_volta_com_a_transcricao(self):
         esclarecimento = Resposta(

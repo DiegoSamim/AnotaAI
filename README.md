@@ -90,11 +90,11 @@ Papel da IA: **interpretar** (classificar e extrair dados). Papel da automação
 | --- | --- |
 | Interface | React 19, Vite |
 | Voz para texto | Whisper Small no navegador (Transformers.js) e Whisper large-v3 na API (`faster-whisper`, para o Telegram) |
-| Canal de áudio | Telegram Bot API, consultada pelo n8n |
+| Canal de áudio | Telegram Bot API, consultada pela própria API (fila durável) |
 | API | Python 3.12, FastAPI, Pydantic, httpx |
 | Banco de dados | SQLite (catálogo e pedidos), em volume Docker |
 | IA | Google Gemini (`gemini-3.5-flash-lite`), saída em JSON com schema |
-| Automação | n8n 2.49 (Webhook, Switch, Send Email, Respond to Webhook; Telegram por polling) |
+| Automação | n8n 2.49 (Webhook, Switch, Send Email, Respond to Webhook; só a reposição por e-mail) |
 | E-mail de teste | Mailpit (caixa local, nada sai para a internet) |
 | Execução | Docker e Docker Compose, nginx |
 
@@ -103,7 +103,7 @@ Papel da IA: **interpretar** (classificar e extrair dados). Papel da automação
 ```mermaid
 flowchart TD
     A["Atendente grava o áudio na tela"] --> B["Whisper transcreve no navegador"]
-    T["Atendente envia nota de voz no Telegram"] --> T2["n8n baixa o áudio e chama<br/>POST /comandos/audio"]
+    T["Atendente envia nota de voz no Telegram<br/>(o dia todo, mesmo com o servidor desligado)"] --> T2["Ao ligar, a API recolhe os áudios,<br/>guarda numa fila e processa um por um"]
     T2 --> T3["API transcreve com Whisper local"]
     B --> R["POST /rascunhos"]
     T3 --> R
@@ -259,7 +259,6 @@ AnotaAI/
 ├── frontend/          Interface React, Whisper no navegador, Dockerfile e nginx
 ├── n8n/
 │   ├── anotaai.json   Workflow da reposição por e-mail
-│   ├── telegram.json  Workflow que recebe os áudios do Telegram
 │   └── setup/         Credencial local (Docker)
 ├── docker/            Script que configura o n8n na primeira execução
 ├── docs/imagesN8N/    Prints do fluxo
@@ -315,7 +314,16 @@ docker compose down -v     # para tudo e apaga os dados (recomeça do zero)
 6. Mande uma **nota de voz**, por exemplo: "Dois x-tudo e um suco de laranja, pago no Pix" (começar por "Pedido" ou "Reposição" é opcional e ajuda). O bot responde com o resumo (itens, valores e total) e os botões **✅ Confirmar** e **❌ Cancelar**.
 7. Se não ficar claro se é pedido ou reposição, ou houver dúvida de item (por exemplo, o tamanho do suco), o bot pergunta com **botões**. Escolha uma, confira o resumo e confirme. O pedido só é gravado no clique em Confirmar.
 
-O n8n consulta o Telegram a cada 45 segundos (consulta longa, `getUpdates`), o que também entrega os cliques nos botões. Se o n8n repetir uma execução (acontece após reiniciar várias vezes seguidas), o mesmo áudio chega duas vezes: a API o reconhece pelo id da mensagem (`origem_id`), processa **uma só vez** e o n8n não responde de novo. Isso evita precisar de uma URL pública com HTTPS, então funciona em qualquer máquina. O custo é um atraso de alguns segundos na resposta (e até 45 s no pior caso). Só **um** n8n pode consultar o mesmo bot.
+**Rotina do dia.** As atendentes mandam os áudios ao bot durante o dia, com o servidor desligado. O Telegram guarda as mensagens do bot por **até 24 horas**. À noite, ao ligar o servidor (`docker compose up -d`), a API:
+
+1. recolhe todos os áudios acumulados e avisa: "Encontrei N áudios (das 08:00 às 18:30). Vou processar um por um";
+2. processa **um de cada vez**, na ordem em que foram enviados (a fila fica gravada no banco: se a API cair no meio, retoma sem repetir nem perder nenhum);
+3. responde a cada áudio, na própria mensagem, com o resumo e os botões, mostrando o horário original ("Áudio das 14:32, 3 de 25");
+4. no fim, resume: "Fila concluída: X sem dúvida, Y precisam de você", com os botões **Confirmar os X sem dúvida** e **Mostrar os Y pendentes**.
+
+O dono corrige e confirma depois: os rascunhos do Telegram valem **24 horas** (`RASCUNHO_VALIDADE_HORAS`; os da tela valem 10 minutos). O pedido gravado leva a **hora do áudio**, não a do clique, então "pedidos do dia" bate com o dia da venda. O comando `/pendentes` reenvia tudo o que ainda espera, e `GET /telegram/fila` mostra a fila por estado.
+
+Como a API consulta o Telegram sem pausa (`getUpdates` com consulta longa), os botões respondem em cerca de 1 s, mesmo com um áudio sendo transcrito. Não precisa de URL pública nem HTTPS. Se um áudio falhar (Whisper, Gemini fora do ar), o bot avisa com o botão **Tentar de novo**; se o Gemini atingir o limite do plano gratuito, a fila espera um minuto e segue. Só **um** programa pode consultar o mesmo bot: o workflow antigo do n8n é despublicado automaticamente.
 
 Se uma porta estiver ocupada, defina `FRONTEND_PORT`, `N8N_PORT`, `MAILPIT_PORT` ou `API_PORT` no `.env`.
 
@@ -407,12 +415,12 @@ Webhook → Escolher ação → (Enviar reposição → Confirmar reposição) o
 - [x] Tratamento de esclarecimento, erros do Gemini e execução não confirmada.
 - [x] Interface minimalista com a atendente, botão de gravar no balão e linha do tempo ligada ao fluxo real.
 - [x] Docker Compose com interface, API, n8n e Mailpit. O n8n se configura sozinho.
-- [x] Entrada por **nota de voz no Telegram**: o n8n baixa o áudio, a API transcreve com Whisper local e o bot responde com o resultado.
+- [x] Entrada por **nota de voz no Telegram**: a API recolhe os áudios do dia ao ligar, processa em fila (Whisper local + Gemini), responde com botões na hora e grava o pedido com a hora do áudio.
 - [x] Backup online no Supabase, com fila local e reenvio automático.
 - [x] **Confirmação antes de gravar** (rascunho com itens, valores e total), **dúvidas com botões** de opção e **intenção falada** ("Pedido" ou "Reposição" no começo do áudio), no Telegram e na tela.
-- [x] Testes automatizados da API (94 testes).
+- [x] Testes automatizados da API (180 testes, incluindo o bot com um Telegram simulado).
 
-Verificado: o fluxo de rascunho com **Whisper large-v3 e Gemini reais**, por áudio sintético, na API (dúvida de tamanho, escolha da opção, confirmar duas vezes sem duplicar, cancelar, chat errado, reposição com e-mail no Mailpit e pedido no Supabase); a tela no Chromium, com a API simulada; e a importação e publicação do workflow do Telegram no n8n. O código dos nós do Telegram foi simulado em Node. **Os botões com o bot real do Telegram ainda não foram testados.** O plano gratuito do Gemini limita a 15 requisições por minuto e 500 por dia.
+Verificado: o fluxo de rascunho com **Whisper large-v3 e Gemini reais**, por áudio sintético, na API (dúvida de tamanho, escolha da opção, confirmar duas vezes sem duplicar, cancelar, chat errado, reposição com e-mail no Mailpit e pedido no Supabase); a tela no Chromium, com a API simulada; e o bot do Telegram com um Telegram simulado (fila, reinício no meio, cliques, erros). O bot real foi validado com a fila (acúmulo do dia, botões imediatos, reinício no meio, hora do áudio no pedido). O plano gratuito do Gemini limita a 15 requisições por minuto e 500 por dia.
 
 ### Limitações conhecidas
 
@@ -420,8 +428,7 @@ Verificado: o fluxo de rascunho com **Whisper large-v3 e Gemini reais**, por áu
 - Cada fala pede uma única ação, e o destinatário da reposição é fixo no fluxo.
 - Os endpoints de catálogo e pedidos não têm autenticação (uso local). O SQLite atende uma lanchonete; para várias lojas, migrar para PostgreSQL.
 - Não há controle de estoque: a reposição é só um aviso por e-mail.
-- O Telegram é consultado a cada 45 s, então a resposta pode demorar até esse tempo. Com um túnel HTTPS, o Telegram Trigger do n8n entregaria na hora.
-- O workflow do Telegram lê o token do ambiente do n8n (`N8N_BLOCK_ENV_ACCESS_IN_NODE=false`). Em um servidor compartilhado, use uma credencial do n8n.
+- O Telegram guarda as mensagens por **24 horas**: se o servidor ficar desligado por mais de um dia, os áudios mais antigos se perdem. Ligue todo dia. A fila de 50 áudios leva uns 10 a 15 minutos com o Whisper large-v3 (dá para corrigir os primeiros enquanto os outros processam).
 - A transcrição na API usa CPU e o modelo large-v3: cerca de 9 a 11 s por áudio de 4 a 6 s (o `small` levava 1,7 s), uns 3 GB de memória e de 7 a 12 s extras na primeira transcrição, para carregar o modelo. Medido em uma máquina de 16 núcleos; o Docker precisa de pelo menos 6 GB de memória.
 - O Whisper no navegador exige Chrome ou Edge atuais e `localhost` ou HTTPS.
 
