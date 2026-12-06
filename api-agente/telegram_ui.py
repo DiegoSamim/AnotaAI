@@ -5,6 +5,7 @@ callback_data (limite do Telegram: 64 bytes):
     x:<id>                    cancelar o rascunho
     r:<id>:<indice>:<produto> responder uma dúvida de item (produto 0 = tirar o item, -1 = item avulso)
     v:<id>:<indice>           informar o valor de um item avulso (o valor vem na próxima mensagem de texto)
+    m:AAAAMMDD                resumo do dia
     g:<id_pedido>:<d|p|b|c|n> pagamento: dinheiro, pix, débito, crédito ou "ainda não pagou" (n)
     i:<id>:p | i:<id>:r       definir a ação: pedido ou reposição/compra
     t:<fila_id>               tentar de novo um áudio que falhou
@@ -19,7 +20,8 @@ from zoneinfo import ZoneInfo
 AJUDA = (
     "Mande um áudio com o pedido ou com a lista de reposição/compra. "
     "Se quiser, comece dizendo “Pedido” ou “Reposição”. Use /pendentes para ver o que ainda espera você "
-    "e /pagamentos para marcar os pedidos que ainda não foram pagos."
+    "e /pagamentos para marcar os pedidos que ainda não foram pagos. /resumo mostra o relatório do dia "
+    "(ou diga “resumo do dia” em um áudio)."
 )
 
 
@@ -194,6 +196,59 @@ def atualizacao_do_clique(modelo: dict | None, erro: tuple[int, object] | None =
     return saida
 
 
+# ---- relatório do dia ----
+
+DIAS_DA_SEMANA = ("segunda", "terça", "quarta", "quinta", "sexta", "sábado", "domingo")
+ROTULO_DA_FORMA = {"dinheiro": "💵 Dinheiro", "pix": "📱 Pix", "debito": "💳 Débito", "credito": "💳 Crédito"}
+
+
+def _plural(n: int, singular: str, plural: str) -> str:
+    return f"{n} {singular if n == 1 else plural}"
+
+
+def texto_relatorio(rel: dict) -> str:
+    """O relatório de relatorios.relatorio_do_dia em texto curto (cabe no limite de 4096 caracteres do Telegram)."""
+    dia = datetime.fromisoformat(rel["data"])
+    linhas = [f"📊 Resumo de {DIAS_DA_SEMANA[dia.weekday()]}, {dia:%d/%m}", ""]
+    atencao = rel["atencao"]
+    if rel["pedidos"] == 0:
+        linhas.append("Nenhum pedido neste dia.")
+    else:
+        parcial = " (parcial)" if atencao["pedidos_sem_valor"] else ""
+        linhas.append(f"💰 Vendido{parcial}: {brl(rel['vendido_centavos'])} em {_plural(rel['pedidos'], 'pedido', 'pedidos')} "
+                      f"(média {brl(rel['ticket_medio_centavos'])})")
+        linhas += ["", "Pagamento dos pedidos do dia:"]
+        for forma, rotulo in ROTULO_DA_FORMA.items():
+            pago = rel["pagos"][forma]
+            if pago["pedidos"]:
+                linhas.append(f"  {rotulo}: {brl(pago['total_centavos'])} ({pago['pedidos']})")
+        receber = rel["a_receber"]
+        linhas.append(f"  ⏳ A receber: {brl(receber['total_centavos'])} ({receber['pedidos']})" if receber["pedidos"] else "  ✅ Tudo pago")
+    antes = rel["recebido_de_dias_anteriores"]
+    if antes["pedidos"]:
+        linhas.append(f"  ↩️ Recebido neste dia de pedidos anteriores: {brl(antes['total_centavos'])} ({antes['pedidos']})")
+    if rel["cancelados"]:
+        linhas.append(f"  ❌ Cancelados: {rel['cancelados']}")
+    if rel["mais_vendidos"]:
+        linhas += ["", "🏆 Mais vendidos:"]
+        for posicao, p in enumerate(rel["mais_vendidos"], 1):
+            valor = f" · {brl(p['total_centavos'])}" if p["total_centavos"] else ""
+            linhas.append(f"  {posicao}. {p['nome']} — {_plural(int(p['quantidade']), 'un.', 'un.')}{valor}")
+    avisos = []
+    if atencao["pedidos_sem_valor"]:
+        avisos.append(f"{_plural(atencao['pedidos_sem_valor'], 'pedido com item sem valor', 'pedidos com item sem valor')}")
+    if atencao["rascunhos_abertos"]:
+        avisos.append(f"{_plural(atencao['rascunhos_abertos'], 'áudio ainda aguardando você', 'áudios ainda aguardando você')} (/pendentes)")
+    if atencao["nao_resolvidos"]:
+        avisos.append(f"{_plural(atencao['nao_resolvidos'], 'item que a IA não achou no cardápio', 'itens que a IA não achou no cardápio')}")
+    antigos = atencao["pagamentos_de_dias_anteriores"]
+    if antigos["pedidos"]:
+        avisos.append(f"{_plural(antigos['pedidos'], 'pedido', 'pedidos')} de dias anteriores sem pagamento: {brl(antigos['total_centavos'])} (/pagamentos)")
+    if avisos:
+        linhas += ["", "⚠️ Atenção:"] + [f"  • {a}" for a in avisos]
+    return "\n".join(linhas)
+
+
 # ---- fila do dia ----
 
 def cabecalho_da_fila(enviado_em: str, posicao: int, total: int) -> str:
@@ -215,12 +270,15 @@ def texto_fim_da_fila(sem_duvida: int, com_duvida: int, com_erro: int = 0) -> st
     return ", ".join(partes) + "."
 
 
-def teclado_fim_da_fila(sem_duvida: int, com_duvida: int) -> list[list[dict]]:
+def teclado_fim_da_fila(sem_duvida: int, com_duvida: int, dia: str | None = None) -> list[list[dict]]:
+    """dia: AAAA-MM-DD do que foi processado; acrescenta o botão do resumo daquele dia."""
     linhas = []
     if sem_duvida:
         linhas.append([{"text": f"✅ Confirmar os {sem_duvida} sem dúvida", "callback_data": "a:lote"}])
     if com_duvida:
         linhas.append([{"text": f"🔎 Mostrar os {com_duvida} pendentes", "callback_data": "p:lote"}])
+    if dia:
+        linhas.append([{"text": "📊 Resumo do dia", "callback_data": f"m:{dia.replace('-', '')}"}])
     return linhas
 
 
@@ -243,6 +301,8 @@ def interpretar_callback(data: str) -> dict | None:
             return {"tipo": "r", "id": partes[1], "indice": int(partes[2]), "produto": int(partes[3])}
         if tipo == "i" and len(partes) == 3 and partes[2] in ("p", "r"):
             return {"tipo": "i", "id": partes[1], "acao": "registrar_pedido" if partes[2] == "p" else "enviar_reposicao"}
+        if tipo == "m" and len(partes) == 2 and re.fullmatch(r"\d{8}", partes[1]):
+            return {"tipo": "m", "dia": f"{partes[1][:4]}-{partes[1][4:6]}-{partes[1][6:]}"}
         if tipo == "g" and len(partes) == 3 and partes[2] in ("d", "p", "b", "c", "n"):
             return {"tipo": "g", "id_pedido": partes[1], "forma": FORMAS[partes[2]][0] if partes[2] != "n" else None}
         if tipo == "v" and len(partes) == 3:

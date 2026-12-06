@@ -15,7 +15,7 @@ import asyncio
 import logging
 import os
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from typing import Any, Awaitable, Callable
 
 import httpx
@@ -23,6 +23,7 @@ from fastapi import APIRouter, HTTPException
 
 import pedidos
 import rascunhos
+import relatorios
 import telegram_ui as ui
 from db import conexao
 from schemas import DonoDoRascunho, EscolhaDeIntencao, RespostaDuvida, ValorDoItem
@@ -313,7 +314,9 @@ class ServicoTelegram:
                 return None
             if texto.startswith("/"):
                 await asyncio.to_thread(_db, limpar_valor_esperado, chat)
-            if texto.startswith("/pagamentos"):
+            if texto.startswith(("/resumo", "/relatorio", "/relatório")):
+                await self._comando_resumo(chat, texto.partition(" ")[2], m["message_id"])
+            elif texto.startswith("/pagamentos"):
                 await self._mostrar_pagamentos(chat)
             elif texto.startswith("/pendentes"):
                 await self._mostrar_pendentes(chat, so_com_duvida=False)
@@ -415,6 +418,11 @@ class ServicoTelegram:
                 return
             await self._falhar(item, detalhe, com_nova_tentativa=erro.status_code >= 500)
             return
+        if resposta.relatorio_dia:  # o áudio pediu o relatório ("resumo do dia"): responde e segue a fila
+            await self._enviar_resumo(chat, date.fromisoformat(resposta.relatorio_dia), mensagem)
+            await asyncio.to_thread(_db, lambda con: marcar(con, item["id"], "pronto"))
+            lote.total -= 1  # não é um pedido: não conta no "N de M" nem no resumo da fila
+            return
         resultado = resposta.resultado
         cabecalho = self._cabecalho(item)
         if resultado is None:
@@ -449,8 +457,9 @@ class ServicoTelegram:
         for chat, lote in list(self.lotes.items()):
             self.lotes.pop(chat, None)
             if lote.total >= LIMITE_PARA_AVISAR:
+                dia = relatorios.dia_do_instante(lote.primeiro).isoformat() if lote.primeiro else None
                 await self.enviar(chat, ui.texto_fim_da_fila(lote.sem_duvida, lote.com_duvida, lote.erros),
-                                  ui.teclado_fim_da_fila(lote.sem_duvida, lote.com_duvida))
+                                  ui.teclado_fim_da_fila(lote.sem_duvida, lote.com_duvida, dia))
                 logger.info("[TELEGRAM] fila concluída para %s: %d sem dúvida, %d com dúvida, %d com erro", chat, lote.sem_duvida, lote.com_duvida, lote.erros)
 
     # ---- cliques ----
@@ -492,6 +501,9 @@ class ServicoTelegram:
                     lote.total += 1
                     self._acordar.set()
                 return {"toast": "", "alerta": False, "editar": ok, "teclado": [], "texto": "🔁 Tentando de novo…" if ok else ""}
+            if tipo == "m":
+                await self._enviar_resumo(chat, date.fromisoformat(info["dia"]))
+                return {"toast": "", "alerta": False, "editar": False, "teclado": [], "texto": ""}
             if tipo == "g":
                 return await self._pagar(info)
             if tipo == "a":
@@ -526,6 +538,17 @@ class ServicoTelegram:
             logger.exception("[TELEGRAM] falha ao tratar o clique %s", info)
             return ui.atualizacao_do_clique(None, (500, "Não consegui agora. Tente de novo."))
 
+    async def _enviar_resumo(self, chat: str, dia: date, responder_a: int | None = None) -> None:
+        relatorio = await asyncio.to_thread(_db, relatorios.relatorio_do_dia, dia)
+        await self.enviar(chat, ui.texto_relatorio(relatorio), responder_a=responder_a)
+
+    async def _comando_resumo(self, chat: str, argumento: str, mensagem: int) -> None:
+        dia = relatorios.interpretar_dia(argumento)
+        if dia is None:
+            await self.enviar(chat, "Não entendi o dia. Use /resumo, /resumo ontem ou /resumo 05/12.", responder_a=mensagem)
+            return
+        await self._enviar_resumo(chat, dia, mensagem)
+
     async def _pagar(self, info: dict) -> dict:
         """Clique nos botões de pagamento: marca como pago na forma escolhida, ou deixa pendente ("ainda não pagou")."""
         def aplicar(con):
@@ -559,6 +582,7 @@ class ServicoTelegram:
     async def _confirmar_todos(self, chat: str) -> dict:
         """Confirma, um por um, os rascunhos deste chat que estão prontos e sem dúvida."""
         abertos = await asyncio.to_thread(_db, rascunhos.abertos, chat)
+        dia = relatorios.dia_do_instante(abertos[0].get("origem_em") or abertos[0]["criado_em"]) if abertos else relatorios.hoje()
         confirmados = falhas = 0
         for r in abertos:
             if r["estado"] != "aguardando_confirmacao":
@@ -580,7 +604,7 @@ class ServicoTelegram:
             texto += f"\n💲 {a_pagar} {'pedido aguarda' if a_pagar == 1 else 'pedidos aguardam'} pagamento: use /pagamentos."
         logger.info("[TELEGRAM] confirmar todos: %d confirmados, %d falhas", confirmados, falhas)
         return {"toast": f"{confirmados} confirmados", "alerta": False, "editar": True, "texto": texto,
-                "teclado": ui.teclado_fim_da_fila(0, com_duvida)}
+                "teclado": ui.teclado_fim_da_fila(0, com_duvida, dia.isoformat())}
 
     async def _mostrar_pendentes(self, chat: str, so_com_duvida: bool) -> None:
         abertos = await asyncio.to_thread(_db, rascunhos.abertos, chat)
