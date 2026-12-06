@@ -152,6 +152,12 @@ Se o áudio disser "pago no pix", o pedido já entra pago. Se não disser (ou o 
 - `/pagamentos` lista os pedidos ainda não pagos, do mais antigo ao mais novo (10 por vez), com os mesmos botões. O **Confirmar todos** do fim da fila não pergunta pedido por pedido: avisa quantos aguardam pagamento e leva a esse comando.
 - `PATCH /pedidos/{id_pedido}/pagamento` faz o mesmo pela API: pago exige forma, repetir a mesma mudança não altera nada e pedido cancelado não volta a ser pago. `pedidos.pago_em` guarda quando foi pago (para o relatório separar o vendido do recebido).
 
+### Relatório do dia
+
+`/resumo` no Telegram (ou `/relatorio`, e um áudio dizendo "resumo do dia" ou "relatório de ontem") responde com o resumo do dia. Aceita `hoje`, `ontem`, `anteontem` ou uma data (`/resumo 05/12`). O fim da fila do dia e o "Confirmar todos" trazem o botão **📊 Resumo do dia**, que usa o dia dos áudios, mesmo que o servidor tenha sido ligado depois da meia-noite. O áudio do relatório não chama o Gemini nem cria rascunho.
+
+Conteúdo: **vendido** (pedidos do dia, sem cancelados, e média por pedido; "parcial" se houver item sem valor), **pagamento dos pedidos do dia** por forma (dinheiro, Pix, débito, crédito) e o que está a receber, uma linha com o **recebido no dia de pedidos anteriores** (por `pago_em`), os **5 mais vendidos** (itens avulsos agrupados como "Tapioca (avulso)") e **atenção**: pedidos com item sem valor, áudios ainda aguardando confirmação, itens que a IA não achou no cardápio e pedidos de dias anteriores sem pagamento. O dia é o dia local (`FUSO_HORARIO`). A mesma informação em JSON: `GET /relatorios/dia?data=AAAA-MM-DD`. A reposição ainda não entra no relatório.
+
 ### Contrato de dados
 
 Saída da IA (e entrada do `/comandos/executar`):
@@ -255,6 +261,7 @@ O SQLite continua sendo o banco principal. Com `SUPABASE_URL` e `SUPABASE_SECRET
 | `POST /catalogo/produtos`, `PATCH /catalogo/produtos/{id}` | Cria e altera produto (preço, apelidos, `ativo`). Sem autenticação nesta fase. |
 | `GET /pedidos?de=&ate=&status=` | Resumo dos pedidos (total, itens, pagamento). |
 | `GET /pedidos/{id_pedido}` | Itens e valores de um pedido. |
+| `GET /relatorios/dia?data=` | Resumo do dia: vendido, pagamento por forma, mais vendidos e atenção. |
 | `PATCH /pedidos/itens/{id_linha}/valor` | Informa ou corrige o valor de um item avulso já gravado. |
 | `GET /catalogo/nao-resolvidos`, `POST /catalogo/nao-resolvidos/{id}/apelido` | Lista o que a IA não achou no cardápio e o promove a apelido de um produto. |
 | `PATCH /pedidos/{id_pedido}/pagamento` | Marca forma e status do pagamento (`pendente`, `pago`, `cancelado`). |
@@ -437,7 +444,7 @@ Webhook → Escolher ação → (Enviar reposição → Confirmar reposição) o
 - [x] Entrada por **nota de voz no Telegram**: a API recolhe os áudios do dia ao ligar, processa em fila (Whisper local + Gemini), responde com botões na hora e grava o pedido com a hora do áudio.
 - [x] Backup online no Supabase, com fila local e reenvio automático.
 - [x] **Confirmação antes de gravar** (rascunho com itens, valores e total), **dúvidas com botões** de opção e **intenção falada** ("Pedido" ou "Reposição" no começo do áudio), no Telegram e na tela.
-- [x] Testes automatizados da API (225 testes, incluindo o bot com um Telegram simulado).
+- [x] Testes automatizados da API (249 testes, incluindo o bot com um Telegram simulado).
 
 Verificado: o fluxo de rascunho com **Whisper large-v3 e Gemini reais**, por áudio sintético, na API (dúvida de tamanho, escolha da opção, confirmar duas vezes sem duplicar, cancelar, chat errado, reposição com e-mail no Mailpit e pedido no Supabase); a tela no Chromium, com a API simulada; e o bot do Telegram com um Telegram simulado (fila, reinício no meio, cliques, erros). O bot real foi validado com a fila (acúmulo do dia, botões imediatos, reinício no meio, hora do áudio no pedido). O plano gratuito do Gemini limita a 15 requisições por minuto e 500 por dia.
 

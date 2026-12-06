@@ -58,7 +58,7 @@ class AudioTests(unittest.TestCase):
              patch("main.criar_rascunho", new=AsyncMock()) as criar:
             resposta = self.enviar()
         self.assertEqual(resposta.status_code, 200)
-        self.assertEqual(resposta.json(), {"transcricao": "um x duplo", "resultado": None, "duplicado": False})
+        self.assertEqual(resposta.json(), {"transcricao": "um x duplo", "resultado": None, "relatorio_dia": None, "duplicado": False})
         criar.assert_not_awaited()
 
     def test_audio_vazio_retorna_422_sem_transcrever(self):

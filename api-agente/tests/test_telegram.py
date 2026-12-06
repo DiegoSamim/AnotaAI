@@ -161,7 +161,7 @@ class AcumuloTests(BaseBot):
         await self.rodar(self.novo_servico())
         await self.esperar(lambda: any("Fila concluída" in t for t in self.textos()))
         final = self.tg.de("sendMessage")[-1]
-        self.assertEqual([b["callback_data"] for l in final["reply_markup"]["inline_keyboard"] for b in l], ["a:lote"])
+        self.assertEqual([b["callback_data"] for l in final["reply_markup"]["inline_keyboard"] for b in l], ["a:lote", "m:20261203"])
 
     async def test_com_poucos_audios_nao_ha_aviso_nem_contagem(self):
         self.tg.empurrar(u_audio(1, 11, unix(8)), u_audio(2, 12, unix(9)))
@@ -480,7 +480,7 @@ class PendentesTests(BaseBot):
         edicao = self.tg.de("editMessageText")[0]
         self.assertIn("✅ 2 confirmados.", edicao["text"])
         self.assertIn("1 ainda precisa de você", edicao["text"])
-        self.assertEqual([b["callback_data"] for l in edicao["reply_markup"]["inline_keyboard"] for b in l], ["p:lote"])
+        self.assertEqual([b["callback_data"] for l in edicao["reply_markup"]["inline_keyboard"] for b in l], ["p:lote", "m:20261203"])
 
     async def test_mostrar_pendentes_envia_so_os_com_duvida(self):
         self.criar("ok", "09", "a")
@@ -500,6 +500,7 @@ class SituacaoTests(BaseBot):
         self.addCleanup(telegram.registrar_servico, None)
         self.tg.empurrar(u_audio(1, 11, unix(8)))
         await self.esperar(lambda: len(self.tg.de("sendMessage")) == 1)
+        await self.esperar(lambda: self.estados() == {"pronto": 1})
         situacao = await telegram.situacao_da_fila()
         self.assertEqual((situacao["ativo"], situacao["fila"]["pronto"]), (True, 1))
         telegram.registrar_servico(None)
