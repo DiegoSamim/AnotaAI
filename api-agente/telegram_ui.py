@@ -6,6 +6,8 @@ callback_data (limite do Telegram: 64 bytes):
     r:<id>:<indice>:<produto> responder uma dúvida de item (produto 0 = tirar o item, -1 = item avulso)
     v:<id>:<indice>           informar o valor de um item avulso (o valor vem na próxima mensagem de texto)
     m:AAAAMMDD                resumo do dia
+    d:<id>:<c|v|x|u|g|n>      despesa: comprei, valores, cancelar, desfazer/reabrir, reenviar ao grupo, n = desistir de informar valores
+    i:<id>:p|r|c              (além de p e r) c = compra já feita
     g:<id_pedido>:<d|p|b|c|n> pagamento: dinheiro, pix, débito, crédito ou "ainda não pagou" (n)
     i:<id>:p | i:<id>:r       definir a ação: pedido ou reposição/compra
     t:<fila_id>               tentar de novo um áudio que falhou
@@ -96,7 +98,8 @@ def linha_item(item: dict, pedido: bool) -> str:
         return f"• {_quantidade(item)}x {nome_do_item(item)}{avulso}{preco}"
     unidade = f" {item['unidade']}" if item.get("unidade") else ""
     qtd = f": {_quantidade(item)}{unidade}" if item.get("quantidade") is not None else ""
-    return f"• {item['nome']}{qtd}"
+    valor = f" — {brl(item['valor_falado_centavos'])}" if item.get("valor_falado_centavos") is not None else ""
+    return f"• {item['nome']}{qtd}{valor}"
 
 
 def _lista_generica(itens: list[dict]) -> str:
@@ -116,10 +119,13 @@ def texto_rascunho(r: dict, cabecalho: str | None = None) -> str:
         if entendidos:
             corpo += "\n\nJá entendi:\n" + "\n".join(linha_item(i, pedido) for i in entendidos)
     else:
-        verbo = "salvar" if pedido else "enviar"
-        corpo = f"{'Pedido' if pedido else 'Reposição'} — confira antes de {verbo}:\n\n"
-        corpo += "\n".join(linha_item(i, pedido) for i in r["itens"])
-        if pedido:
+        titulo = {"registrar_pedido": "Pedido — confira antes de salvar", "registrar_compra": "Compra — confira antes de salvar",
+                  "enviar_reposicao": "Reposição — confira antes de enviar"}[r["acao"]]
+        corpo = f"{titulo}:\n\n" + "\n".join(linha_item(i, pedido) for i in r["itens"])
+        if not pedido:
+            if r.get("total_centavos") is not None:
+                corpo += f"\n\nTotal: {brl(r['total_centavos'])}"
+        else:
             sem_valor = sum(1 for i in r["itens"] if i.get("valor_total_centavos") is None)
             if sem_valor:
                 corpo += (f"\n\nTotal parcial: {brl(r['total_centavos'])} (falta o valor de {sem_valor} "
@@ -137,7 +143,8 @@ def teclado_rascunho(r: dict) -> list[list[dict]]:
     id_ = r["id"]
     if r["estado"] == "aguardando_intencao":
         return [
-            [{"text": "🧾 Pedido", "callback_data": f"i:{id_}:p"}, {"text": "📦 Reposição / Compra", "callback_data": f"i:{id_}:r"}],
+            [{"text": "🧾 Pedido", "callback_data": f"i:{id_}:p"}],
+            [{"text": "📦 Reposição (a comprar)", "callback_data": f"i:{id_}:r"}, {"text": "🛍 Compra (já comprei)", "callback_data": f"i:{id_}:c"}],
             [{"text": "❌ Cancelar", "callback_data": f"x:{id_}"}],
         ]
     if r["estado"] == "aguardando_resposta":
@@ -185,6 +192,10 @@ def atualizacao_do_clique(modelo: dict | None, erro: tuple[int, object] | None =
             saida.update(editar=True, texto=f"⚠️ {mensagem} Referência: {detail['comando_id']}. Confira antes de repetir.")
         else:
             saida.update(toast=mensagem, alerta=True)
+    elif modelo.get("status") == "executado" and modelo.get("despesa"):
+        d = modelo["despesa"]
+        saida.update(editar=True, texto=texto_despesa(d, modelo.get("entregas")), toast="Confirmado!",
+                     teclado=teclado_despesa(d, falta_grupo=modelo.get("entregas", {}).get("grupo") == "falhou"))
     elif modelo.get("status") == "executado":
         saida.update(editar=True, texto=texto_executado(modelo), toast="Confirmado!")
         if modelo["acao"] == "registrar_pedido" and modelo.get("status_pagamento") == "pendente":
@@ -194,6 +205,89 @@ def atualizacao_do_clique(modelo: dict | None, erro: tuple[int, object] | None =
     else:
         saida.update(editar=True, texto=texto_rascunho(modelo), teclado=teclado_rascunho(modelo))
     return saida
+
+
+# ---- despesas: reposição e compra ----
+
+_ROTULO_DO_STATUS = {"pendente": "a comprar", "comprada": "comprada", "cancelada": "cancelada"}
+
+
+def _quantidade_da_despesa(i: dict) -> str:
+    if i.get("quantidade") is None:
+        return ""
+    q = i["quantidade"]
+    q = int(q) if float(q).is_integer() else q
+    return f" — {q}{' ' + i['unidade'] if i.get('unidade') else ''}"
+
+
+def linhas_da_despesa(d: dict) -> list[str]:
+    saida = []
+    for i in d["itens"]:
+        valor = f" · {brl(i['valor_centavos'])}" if i.get("valor_centavos") is not None else ""
+        saida.append(f"{i['ordem']}. {i['nome'][:1].upper() + i['nome'][1:]}{_quantidade_da_despesa(i)}{valor}")
+    return saida
+
+
+def texto_total_da_despesa(d: dict) -> str:
+    if d["total_centavos"] is None:
+        return "Total: sem valor"
+    texto = f"Total: {brl(d['total_centavos'])}"
+    if d.get("sem_detalhe_centavos"):
+        texto += f" ({brl(d['detalhado_centavos'])} nos itens, {brl(d['sem_detalhe_centavos'])} sem detalhe)"
+    if d.get("itens_somam_mais_que_o_total"):
+        texto += f"\n⚠️ Os itens somam {brl(d['detalhado_centavos'])}, mais que o total informado."
+    return texto
+
+
+def texto_despesa(d: dict, entregas: dict | None = None, grupo: bool = False) -> str:
+    """A mensagem de uma despesa, no bot e no grupo (o grupo só visualiza)."""
+    quando = f"{hora_local(d['data_hora'])}"
+    dia = datetime.fromisoformat(d["data_hora"]).astimezone(fuso()).strftime("%d/%m")
+    if d["status"] == "comprada":
+        compra = hora_local(d["comprada_em"]) if d.get("comprada_em") else quando
+        titulo = f"✅ {'Compra' if d['origem'] == 'compra' else 'Reposição comprada'} #{d['id']} · {compra}"
+    elif d["status"] == "cancelada":
+        titulo = f"❌ Reposição #{d['id']} · cancelada"
+    else:
+        titulo = f"🛒 Reposição #{d['id']} · {dia} {quando} · {_ROTULO_DO_STATUS['pendente']}"
+    partes = [titulo, "", *linhas_da_despesa(d), "", texto_total_da_despesa(d)]
+    entregas = entregas or {}
+    avisos = []
+    if entregas.get("grupo") == "falhou":
+        avisos.append("⚠️ Não consegui avisar o grupo.")
+    if entregas.get("email") == "falhou":
+        avisos.append("⚠️ O e-mail de reposição não foi enviado.")
+    if d["status"] == "pendente" and entregas.get("grupo") == "enviado":
+        avisos.append("📨 Enviada ao grupo.")
+    if avisos:
+        partes += ["", *avisos]
+    return "\n".join(partes)
+
+
+def teclado_despesa(d: dict, falta_grupo: bool = False) -> list[list[dict]]:
+    id_ = d["id"]
+    botao = lambda texto, op: {"text": texto, "callback_data": f"d:{id_}:{op}"}
+    if d["status"] == "pendente":
+        linhas = [[botao("✅ Comprei", "c"), botao("💲 Valores", "v")], [botao("❌ Cancelar", "x")]]
+        if falta_grupo:
+            linhas.append([botao("🔁 Enviar ao grupo", "g")])
+        return linhas
+    if d["status"] == "comprada":
+        return [[botao("💲 Valores", "v"), botao("↩️ Desfazer", "u")]]
+    return [[botao("↩️ Reabrir", "u")]]
+
+
+def teclado_pedido_de_valores(id_despesa: int) -> list[list[dict]]:
+    """Quem clicou em "Valores" sem querer sai sem alterar nada."""
+    return [[{"text": "❌ Cancelar", "callback_data": f"d:{id_despesa}:n"}]]
+
+
+def texto_pedido_de_valores(d: dict) -> str:
+    return ("💲 Qual o valor? Responda com:\n"
+            "• só o total: 80\n"
+            "• o valor de cada item, na ordem e separados por espaço: 12 3,5 4 (use - para pular um)\n"
+            "• ou itens e total: 1=12 3=8,50 ou total 80\n"
+            "• ou mande um áudio com os itens e os valores.\n\n" + "\n".join(linhas_da_despesa(d)))
 
 
 # ---- relatório do dia ----
@@ -234,6 +328,14 @@ def texto_relatorio(rel: dict) -> str:
         for posicao, p in enumerate(rel["mais_vendidos"], 1):
             valor = f" · {brl(p['total_centavos'])}" if p["total_centavos"] else ""
             linhas.append(f"  {posicao}. {p['nome']} — {_plural(int(p['quantidade']), 'un.', 'un.')}{valor}")
+    desp = rel.get("despesas") or {}
+    if desp.get("compras") or desp.get("reposicoes_pendentes"):
+        linhas.append("")
+        if desp.get("compras"):
+            sem = f" ({desp['sem_valor']} sem valor)" if desp.get("sem_valor") else ""
+            linhas.append(f"💸 Despesas: {brl(desp['gasto_centavos'])} em {_plural(desp['compras'], 'compra', 'compras')}{sem}")
+        if desp.get("reposicoes_pendentes"):
+            linhas.append(f"🛒 A comprar: {_plural(desp['reposicoes_pendentes'], 'reposição pendente', 'reposições pendentes')} (/reposicoes)")
     avisos = []
     if atencao["pedidos_sem_valor"]:
         avisos.append(f"{_plural(atencao['pedidos_sem_valor'], 'pedido com item sem valor', 'pedidos com item sem valor')}")
@@ -299,8 +401,11 @@ def interpretar_callback(data: str) -> dict | None:
             return {"tipo": tipo, "id": partes[1]}
         if tipo == "r" and len(partes) == 4:
             return {"tipo": "r", "id": partes[1], "indice": int(partes[2]), "produto": int(partes[3])}
-        if tipo == "i" and len(partes) == 3 and partes[2] in ("p", "r"):
-            return {"tipo": "i", "id": partes[1], "acao": "registrar_pedido" if partes[2] == "p" else "enviar_reposicao"}
+        if tipo == "i" and len(partes) == 3 and partes[2] in ("p", "r", "c"):
+            return {"tipo": "i", "id": partes[1],
+                    "acao": {"p": "registrar_pedido", "r": "enviar_reposicao", "c": "registrar_compra"}[partes[2]]}
+        if tipo == "d" and len(partes) == 3 and partes[1].isdigit() and partes[2] in ("c", "v", "x", "u", "g", "n"):
+            return {"tipo": "d", "id": int(partes[1]), "op": partes[2]}
         if tipo == "m" and len(partes) == 2 and re.fullmatch(r"\d{8}", partes[1]):
             return {"tipo": "m", "dia": f"{partes[1][:4]}-{partes[1][4:6]}-{partes[1][6:]}"}
         if tipo == "g" and len(partes) == 3 and partes[2] in ("d", "p", "b", "c", "n"):

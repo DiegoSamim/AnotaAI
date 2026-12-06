@@ -15,12 +15,13 @@ import asyncio
 import logging
 import os
 from dataclasses import dataclass
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Any, Awaitable, Callable
 
 import httpx
 from fastapi import APIRouter, HTTPException
 
+import despesas
 import pedidos
 import rascunhos
 import relatorios
@@ -36,6 +37,7 @@ LIMITE_PARA_AVISAR = 3
 RESPOSTA_RAPIDA = 1.5  # segundos: depois disso o clique é respondido mesmo que a ação ainda não tenha acabado
 PAUSA_LIMITE_DO_GEMINI = 60.0
 PAUSA_409 = 30.0  # outro programa está consultando o mesmo bot
+VALIDADE_DOS_VALORES = timedelta(minutes=30)  # depois de "Valores", a próxima mensagem do chat vale por este tempo
 _servico: "ServicoTelegram | None" = None
 
 
@@ -54,6 +56,8 @@ class Servicos:
     intencao: Callable[..., Awaitable[Any]]
     cancelar: Callable[..., Awaitable[Any]]
     valor: Callable[..., Awaitable[Any]] | None = None
+    # (bytes do áudio, id da despesa) -> {"transcricao", "despesa" | "erro"}: áudio com itens e valores de uma despesa.
+    valores_por_audio: Callable[..., Awaitable[Any]] | None = None
 
 
 @dataclass
@@ -107,11 +111,31 @@ def limpar_valor_esperado(con, chat_id: str) -> None:
     con.execute("DELETE FROM telegram_estado WHERE chave = ?", (f"valor:{chat_id}",))
 
 
-def enfileirar(con, update_id: int, chat_id: str, message_id: int, file_id: str, enviado_em: str) -> bool:
+def esperar_valores_da_despesa(con, chat_id: str, id_despesa: int) -> None:
+    """A próxima mensagem deste chat (texto ou áudio) traz os valores desta despesa."""
+    con.execute("INSERT INTO telegram_estado (chave, valor) VALUES (?, ?) ON CONFLICT(chave) DO UPDATE SET valor = excluded.valor",
+                (f"despesa:{chat_id}", f"{id_despesa}:{_agora()}"))
+
+
+def despesa_esperada(con, chat_id: str) -> int | None:
+    linha = con.execute("SELECT valor FROM telegram_estado WHERE chave = ?", (f"despesa:{chat_id}",)).fetchone()
+    if not linha:
+        return None
+    id_despesa, _, desde = linha[0].partition(":")
+    if datetime.fromisoformat(desde) < datetime.now(timezone.utc) - VALIDADE_DOS_VALORES:
+        return None
+    return int(id_despesa)
+
+
+def limpar_despesa_esperada(con, chat_id: str) -> None:
+    con.execute("DELETE FROM telegram_estado WHERE chave = ?", (f"despesa:{chat_id}",))
+
+
+def enfileirar(con, update_id: int, chat_id: str, message_id: int, file_id: str, enviado_em: str, contexto: str | None = None) -> bool:
     """False se este áudio já estava na fila (a mesma mensagem entregue duas vezes)."""
     cursor = con.execute(
-        "INSERT OR IGNORE INTO fila_audios (update_id, chat_id, message_id, file_id, enviado_em, criado_em) VALUES (?, ?, ?, ?, ?, ?)",
-        (update_id, str(chat_id), message_id, file_id, enviado_em, _agora()),
+        "INSERT OR IGNORE INTO fila_audios (update_id, chat_id, message_id, file_id, enviado_em, criado_em, contexto) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        (update_id, str(chat_id), message_id, file_id, enviado_em, _agora(), contexto),
     )
     return cursor.rowcount == 1
 
@@ -154,8 +178,10 @@ def reenfileirar(con, fila_id: int) -> bool:
 
 class ServicoTelegram:
     def __init__(self, token: str, chats_permitidos: set[str], servicos: Servicos, *, espera: int = 50,
-                 transporte: httpx.AsyncBaseTransport | None = None, url_base: str = "https://api.telegram.org"):
+                 transporte: httpx.AsyncBaseTransport | None = None, url_base: str = "https://api.telegram.org",
+                 grupo: str | None = None):
         self.chats = {str(c) for c in chats_permitidos}
+        self.grupo = str(grupo) if grupo else None  # grupo das reposições: só visualiza
         self.servicos = servicos
         self.espera = espera
         self.url_base = url_base.rstrip("/")
@@ -304,27 +330,45 @@ class ServicoTelegram:
         if not m:
             return None
         chat = str(m["chat"]["id"])
+        texto = (m.get("text") or "").strip().lower()
+        comando = texto.split()[0].split("@")[0] if texto.startswith("/") and texto.split() else ""
+        em_grupo = m["chat"].get("type") in ("group", "supergroup", "channel")
+        if comando == "/id":  # vale em qualquer chat: é como se descobre o id do grupo para configurar
+            dica = " Para receber as reposições aqui, coloque este número em TELEGRAM_GRUPO_COMPRAS." if em_grupo else ""
+            await self.enviar(chat, f"O id deste chat é {chat}.{dica}", responder_a=m["message_id"])
+            return None
+        if em_grupo or chat == self.grupo:  # o grupo só visualiza: nada mais é tratado ali
+            return None
         if chat not in self.chats:
             await self.enviar(chat, f"Este bot é de uso restrito. Para liberar este chat, adicione {chat} em TELEGRAM_CHAT_IDS.", responder_a=m["message_id"])
             return None
         arquivo = m.get("voice") or m.get("audio")
         if not arquivo:
-            texto = (m.get("text") or "").strip().lower()
-            if not texto.startswith("/") and await self._receber_valor(chat, m):
+            if not texto.startswith("/") and (await self._receber_valores_da_despesa(chat, m) or await self._receber_valor(chat, m)):
                 return None
             if texto.startswith("/"):
                 await asyncio.to_thread(_db, limpar_valor_esperado, chat)
+                await asyncio.to_thread(_db, limpar_despesa_esperada, chat)
             if texto.startswith(("/resumo", "/relatorio", "/relatório")):
                 await self._comando_resumo(chat, texto.partition(" ")[2], m["message_id"])
-            elif texto.startswith("/pagamentos"):
+            elif comando == "/pagamentos":
                 await self._mostrar_pagamentos(chat)
-            elif texto.startswith("/pendentes"):
+            elif comando in ("/reposicoes", "/reposições"):
+                await self._mostrar_despesas(chat, "pendente")
+            elif comando == "/compras":
+                await self._mostrar_despesas(chat, "comprada", texto.partition(" ")[2])
+            elif comando == "/pendentes":
                 await self._mostrar_pendentes(chat, so_com_duvida=False)
             else:
                 await self.enviar(chat, ui.AJUDA, responder_a=m["message_id"])
             return None
         enviado_em = datetime.fromtimestamp(m["date"], tz=timezone.utc).isoformat(timespec="seconds")
-        novo = await asyncio.to_thread(_db, lambda con: enfileirar(con, u["update_id"], chat, m["message_id"], arquivo["file_id"], enviado_em))
+        id_despesa = await asyncio.to_thread(_db, despesa_esperada, chat)
+        contexto = f"despesa:{id_despesa}" if id_despesa and self.servicos.valores_por_audio else None
+        if contexto:  # o áudio traz os valores da despesa: vale a despesa de quando ele chegou, não a de quando for processado
+            await asyncio.to_thread(_db, limpar_despesa_esperada, chat)
+        novo = await asyncio.to_thread(_db, lambda con: enfileirar(
+            con, u["update_id"], chat, m["message_id"], arquivo["file_id"], enviado_em, contexto))
         if not novo:
             logger.info("[TELEGRAM] áudio repetido (mensagem %s), ignorado", m["message_id"])
             return None
@@ -406,6 +450,9 @@ class ServicoTelegram:
             await self._falhar(item, "não consegui baixar o áudio do Telegram", com_nova_tentativa=True)
             logger.warning("[TELEGRAM] download falhou: %s", exc)
             return
+        if (item.get("contexto") or "").startswith("despesa:") and self.servicos.valores_por_audio:
+            await self._processar_valores_por_audio(item, conteudo, lote)
+            return
         try:
             resposta = await self.servicos.processar_audio_bytes(
                 conteudo, "audio.oga", "audio/ogg", chat, "telegram", str(mensagem), item["enviado_em"])
@@ -442,6 +489,27 @@ class ServicoTelegram:
         rascunho_id = resultado.id if resultado is not None and resultado.status == "rascunho" else None
         await asyncio.to_thread(_db, lambda con: marcar(con, item["id"], "pronto", rascunho_id))
         lote.feitos += 1
+
+    async def _processar_valores_por_audio(self, item: dict, conteudo: bytes, lote: Lote) -> None:
+        """O áudio traz itens e valores de uma despesa: mescla na despesa e mostra o resultado."""
+        chat, mensagem = item["chat_id"], item["message_id"]
+        id_despesa = int(item["contexto"].partition(":")[2])
+        try:
+            resultado = await self.servicos.valores_por_audio(conteudo, id_despesa)
+        except HTTPException as erro:
+            if erro.status_code == 429:
+                await asyncio.to_thread(_db, lambda con: con.execute("UPDATE fila_audios SET estado = 'pendente', tentativas = tentativas - 1 WHERE id = ?", (item["id"],)))
+                await asyncio.sleep(PAUSA_LIMITE_DO_GEMINI)
+                return
+            await self._falhar(item, erro.detail if isinstance(erro.detail, str) else "falha ao processar", com_nova_tentativa=erro.status_code >= 500)
+            return
+        if resultado.get("erro"):
+            await self.enviar(chat, f"{resultado['erro']}\n\nUse o botão 💲 Valores de novo e envie o total (por exemplo 80) em texto.", responder_a=mensagem)
+        else:
+            await self._enviar_despesa(chat, resultado["despesa"], responder_a=mensagem)
+            await self.atualizar_grupo(resultado["despesa"]["id"])
+        await asyncio.to_thread(_db, lambda con: marcar(con, item["id"], "pronto"))
+        lote.total -= 1  # não é um pedido: não conta no "N de M" nem no resumo da fila
 
     async def _falhar(self, item: dict, motivo: str, com_nova_tentativa: bool) -> None:
         await asyncio.to_thread(_db, lambda con: marcar(con, item["id"], "erro", erro=motivo))
@@ -504,6 +572,8 @@ class ServicoTelegram:
             if tipo == "m":
                 await self._enviar_resumo(chat, date.fromisoformat(info["dia"]))
                 return {"toast": "", "alerta": False, "editar": False, "teclado": [], "texto": ""}
+            if tipo == "d":
+                return await self._clique_da_despesa(info, chat)
             if tipo == "g":
                 return await self._pagar(info)
             if tipo == "a":
@@ -548,6 +618,117 @@ class ServicoTelegram:
             await self.enviar(chat, "Não entendi o dia. Use /resumo, /resumo ontem ou /resumo 05/12.", responder_a=mensagem)
             return
         await self._enviar_resumo(chat, dia, mensagem)
+
+    # ---- despesas (reposição e compra) ----
+
+    async def _enviar_despesa(self, chat: str, d: dict, responder_a: int | None = None, entregas: dict | None = None) -> None:
+        """Mensagem da despesa no chat do bot, com os botões. Guarda o id para poder atualizá-la depois."""
+        resposta = await self.enviar(chat, ui.texto_despesa(d, entregas), ui.teclado_despesa(d, self._falta_grupo(d)), responder_a=responder_a)
+        if resposta:
+            await asyncio.to_thread(_db, despesas.guardar_mensagem, d["id"], chat, resposta["message_id"], "bot")
+
+    def _falta_grupo(self, d: dict) -> bool:
+        """Reposição pendente que ainda não chegou ao grupo (grupo configurado): oferece reenviar."""
+        if not self.grupo or d["status"] != "pendente":
+            return False
+        with conexao() as con:
+            return despesas.mensagem_do_grupo(con, d["id"]) is None
+
+    async def notificar_grupo(self, id_despesa: int) -> str:
+        """Reposição nova: manda a mensagem (sem botões) ao grupo. Devolve enviado, falhou ou desligado."""
+        if not self.grupo:
+            return "desligado"
+        d = await asyncio.to_thread(_db, despesas.obter, id_despesa)
+        if d is None:
+            return "falhou"
+        resposta = await self.enviar(self.grupo, ui.texto_despesa(d, grupo=True))
+        if not resposta:
+            return "falhou"
+        await asyncio.to_thread(_db, despesas.guardar_mensagem, id_despesa, self.grupo, resposta["message_id"], "grupo")
+        return "enviado"
+
+    async def atualizar_grupo(self, id_despesa: int) -> None:
+        """A despesa mudou (comprada, cancelada, com valores): atualiza a mensagem do grupo. Sem mensagem ainda, envia."""
+        if not self.grupo:
+            return
+        d, antiga = await asyncio.to_thread(_db, lambda con: (despesas.obter(con, id_despesa), despesas.mensagem_do_grupo(con, id_despesa)))
+        if d is None:
+            return
+        if antiga:
+            await self._editar(antiga["chat_id"], antiga["message_id"], ui.texto_despesa(d, grupo=True), [])
+        elif d["status"] == "pendente":
+            await self.notificar_grupo(id_despesa)
+
+    async def _mostrar_despesas(self, chat: str, status: str, argumento: str = "") -> None:
+        if status == "pendente":
+            lista, total = await asyncio.to_thread(_db, despesas.listar, "pendente", None, None, 10)
+            vazio = "Nenhuma reposição pendente. 👍"
+        else:
+            dia = relatorios.interpretar_dia(argumento)
+            if dia is None:
+                await self.enviar(chat, "Não entendi o dia. Use /compras, /compras ontem ou /compras 05/12.")
+                return
+            inicio, fim = relatorios.intervalo(dia)
+            lista, total = await asyncio.to_thread(_db, despesas.listar, "comprada", inicio, fim, 10)
+            vazio = f"Nenhuma compra em {dia:%d/%m}."
+        if not lista:
+            await self.enviar(chat, vazio)
+            return
+        for d in lista:
+            await self._enviar_despesa(chat, d)
+        if total > len(lista):
+            await self.enviar(chat, f"… e mais {total - len(lista)}. Resolva estas e use o comando de novo.")
+
+    async def _receber_valores_da_despesa(self, chat: str, m: dict) -> bool:
+        """Texto que chega depois de "💲 Valores": o total, ou o valor de cada item. True se tratou a mensagem."""
+        id_despesa = await asyncio.to_thread(_db, despesa_esperada, chat)
+        if not id_despesa:
+            return False
+        d = await asyncio.to_thread(_db, despesas.obter, id_despesa)
+        if d is None:
+            await asyncio.to_thread(_db, limpar_despesa_esperada, chat)
+            return False
+        try:
+            valores = despesas.interpretar_valores(m.get("text") or "", len(d["itens"]))
+        except ValueError as erro:
+            await self.enviar(chat, f"{erro}\n\nTente de novo, ou use um comando (como /reposicoes) para sair.", responder_a=m["message_id"])
+            return True  # continua esperando
+        d = await asyncio.to_thread(_db, despesas.aplicar_valores, id_despesa, valores)
+        await asyncio.to_thread(_db, limpar_despesa_esperada, chat)
+        await self._enviar_despesa(chat, d, responder_a=m["message_id"])
+        await self.atualizar_grupo(id_despesa)
+        return True
+
+    async def _clique_da_despesa(self, info: dict, chat: str) -> dict:
+        op, id_despesa = info["op"], info["id"]
+        if op == "v":
+            d = await asyncio.to_thread(_db, despesas.obter, id_despesa)
+            if d is None:
+                return ui.atualizacao_do_clique(None, (404, "Despesa não encontrada."))
+            await asyncio.to_thread(_db, esperar_valores_da_despesa, chat, id_despesa)
+            await self.enviar(chat, ui.texto_pedido_de_valores(d), ui.teclado_pedido_de_valores(id_despesa))
+            return {"toast": "", "alerta": False, "editar": False, "teclado": [], "texto": ""}
+        if op == "n":  # desistiu de informar os valores: nada é alterado
+            esperando = await asyncio.to_thread(_db, despesa_esperada, chat)
+            if esperando == id_despesa:
+                await asyncio.to_thread(_db, limpar_despesa_esperada, chat)
+                return {"toast": "Nada foi alterado", "alerta": False, "editar": True, "texto": "↩️ Tudo certo, nada foi alterado.", "teclado": []}
+            return {"toast": "", "alerta": False, "editar": True, "teclado": [],
+                    "texto": "Esta pergunta já foi respondida ou cancelada."}
+        if op == "g":
+            situacao = await self.notificar_grupo(id_despesa)
+            if situacao != "enviado":
+                return ui.atualizacao_do_clique(None, (502, "Não consegui enviar ao grupo agora."))
+            d = await asyncio.to_thread(_db, despesas.obter, id_despesa)
+            return {"toast": "Enviada ao grupo", "alerta": False, "editar": True,
+                    "texto": ui.texto_despesa(d, {"grupo": "enviado"}), "teclado": ui.teclado_despesa(d)}
+        try:
+            d = await asyncio.to_thread(_db, despesas.mudar_status, id_despesa, {"c": "comprar", "x": "cancelar", "u": "desfazer"}[op])
+        except despesas.ErroDespesa as erro:
+            return ui.atualizacao_do_clique(None, (erro.status, str(erro)))
+        await self.atualizar_grupo(id_despesa)
+        toast = {"c": "Marcada como comprada", "x": "Cancelada", "u": "Desfeito"}[op]
+        return {"toast": toast, "alerta": False, "editar": True, "texto": ui.texto_despesa(d), "teclado": ui.teclado_despesa(d, self._falta_grupo(d))}
 
     async def _pagar(self, info: dict) -> dict:
         """Clique nos botões de pagamento: marca como pago na forma escolhida, ou deixa pendente ("ainda não pagou")."""
@@ -641,7 +822,17 @@ def criar_servico(servicos: Servicos) -> ServicoTelegram | None:
     if not token or modo != "api":
         return None
     chats = {c.strip() for c in os.getenv("TELEGRAM_CHAT_IDS", "").split(",") if c.strip()}
-    return ServicoTelegram(token, chats, servicos)
+    return ServicoTelegram(token, chats, servicos, grupo=os.getenv("TELEGRAM_GRUPO_COMPRAS", "").strip() or None)
+
+
+async def notificar_grupo(id_despesa: int) -> str:
+    """Para o main.py: manda a reposição ao grupo, se houver bot e grupo. enviado, falhou ou desligado."""
+    return await _servico.notificar_grupo(id_despesa) if _servico else "desligado"
+
+
+async def atualizar_grupo(id_despesa: int) -> None:
+    if _servico:
+        await _servico.atualizar_grupo(id_despesa)
 
 
 def registrar_servico(servico: ServicoTelegram | None) -> None:

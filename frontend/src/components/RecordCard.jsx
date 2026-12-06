@@ -20,7 +20,7 @@ function badge({ state, agent, confirmation, automation, result, draft }) {
   if (state === "listening") return { text: "Gravando…", tone: "active" };
   if (dictating.includes(state)) return { text: "Preparando…", tone: "active" };
   if (agent === "error" || automation === "error" || confirmation === "error" || state === "error") return { text: "Erro", tone: "error" };
-  if (automation === "done") return result.acao === "registrar_pedido" ? { text: "Salvo", tone: "done" } : { text: "Enviado", tone: "done" };
+  if (automation === "done") return result.acao === "enviar_reposicao" ? { text: "Enviado", tone: "done" } : { text: "Salvo", tone: "done" };
   if (draft?.estado === "cancelado") return { text: "Cancelado", tone: "warn" };
   if (confirmation === "active") {
     if (draft?.estado === "aguardando_intencao") return { text: "Pedido ou reposição?", tone: "warn" };
@@ -33,7 +33,7 @@ function badge({ state, agent, confirmation, automation, result, draft }) {
 
 function steps({ state, agent, confirmation, automation, result, draft }) {
   const transcription = state === "complete" ? "done" : state === "error" ? "error" : dictating.includes(state) ? "active" : "pending";
-  const done = result?.acao === "registrar_pedido" ? "Pedido salvo" : result?.acao === "enviar_reposicao" ? "Reposição enviada" : undefined;
+  const done = result?.acao === "registrar_pedido" ? "Pedido salvo" : result?.acao === "enviar_reposicao" ? "Reposição enviada" : result?.acao === "registrar_compra" ? "Compra salva" : undefined;
   const waiting = confirmation === "active"
     ? draft?.estado === "aguardando_intencao" ? "Pedido ou reposição?" : draft?.estado === "aguardando_resposta" ? "Esclareça o item" : "Aguardando você"
     : undefined;
@@ -112,7 +112,10 @@ export function RecordCard({ state, transcript, flow, onRetry, onRecordAgain, on
                 <span>É um pedido</span>
               </button>
               <button type="button" className="option" disabled={busy} onClick={() => onIntent("enviar_reposicao")}>
-                <span>É uma reposição / compra</span>
+                <span>É uma reposição (a comprar)</span>
+              </button>
+              <button type="button" className="option" disabled={busy} onClick={() => onIntent("registrar_compra")}>
+                <span>É uma compra (já comprei)</span>
               </button>
             </div>
           </div>
@@ -124,7 +127,7 @@ export function RecordCard({ state, transcript, flow, onRetry, onRecordAgain, on
 
       {draft && (asking || confirming) && (
         <div className="record-section" aria-live="polite">
-          <h3>{asking ? "Preciso de uma ajuda" : draft.acao === "registrar_pedido" ? "Confira o pedido" : "Confira a reposição"}</h3>
+          <h3>{asking ? "Preciso de uma ajuda" : draft.acao === "registrar_pedido" ? "Confira o pedido" : draft.acao === "registrar_compra" ? "Confira a compra" : "Confira a reposição"}</h3>
           {draft.aviso && <p className="notice" role="status">{draft.aviso}</p>}
           <DraftItems draft={draft} />
 
@@ -146,7 +149,7 @@ export function RecordCard({ state, transcript, flow, onRetry, onRecordAgain, on
           <div className="actions">
             {confirming && (
               <button type="button" className="primary-action" disabled={busy} onClick={onConfirm}>
-                {draft.acao === "registrar_pedido" ? "Confirmar pedido" : "Confirmar envio"}
+                {draft.acao === "registrar_pedido" ? "Confirmar pedido" : draft.acao === "registrar_compra" ? "Confirmar compra" : "Confirmar envio"}
               </button>
             )}
             <button type="button" className="secondary-action" disabled={busy} onClick={onCancel}>Cancelar</button>
@@ -166,7 +169,7 @@ export function RecordCard({ state, transcript, flow, onRetry, onRecordAgain, on
 
       {result && !clarifying && (
         <div className="record-section" aria-live="polite">
-          <h3>{result.acao === "registrar_pedido" ? "Itens do pedido" : "Itens da reposição"}</h3>
+          <h3>{result.acao === "registrar_pedido" ? "Itens do pedido" : result.acao === "registrar_compra" ? "Itens da compra" : "Itens da reposição"}</h3>
           <ul className="items">
             {result.linhas?.length > 0
               ? result.linhas.map((linha, index) => (

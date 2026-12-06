@@ -28,6 +28,8 @@ services:
       # Bot do Telegram (opcional): a API recolhe os áudios e responde aos botões. Veja o README.
       TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
       TELEGRAM_CHAT_IDS: ${TELEGRAM_CHAT_IDS:-}
+      # Grupo que só visualiza as reposições (id negativo; descubra com /id dentro do grupo).
+      TELEGRAM_GRUPO_COMPRAS: ${TELEGRAM_GRUPO_COMPRAS:-}
       RASCUNHO_VALIDADE_HORAS: ${RASCUNHO_VALIDADE_HORAS:-24}
       FUSO_HORARIO: ${FUSO_HORARIO:-America/Sao_Paulo}
     volumes:
