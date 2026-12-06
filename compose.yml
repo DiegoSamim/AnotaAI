@@ -25,6 +25,11 @@ services:
       SUPABASE_SECRET_KEY: ${SUPABASE_SECRET_KEY:-}
       SYNC_INTERVALO: ${SYNC_INTERVALO:-10}
       N8N_WEBHOOK_URL: http://n8n:5678/webhook/anotaai
+      # Bot do Telegram (opcional): a API recolhe os áudios e responde aos botões. Veja o README.
+      TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
+      TELEGRAM_CHAT_IDS: ${TELEGRAM_CHAT_IDS:-}
+      RASCUNHO_VALIDADE_HORAS: ${RASCUNHO_VALIDADE_HORAS:-24}
+      FUSO_HORARIO: ${FUSO_HORARIO:-America/Sao_Paulo}
     volumes:
       - ./dados:/data
     ports:
@@ -44,18 +49,13 @@ services:
       N8N_ENFORCE_SETTINGS_FILE_PERMISSIONS: "true"
       ANOTAAI_N8N_EMAIL: ${N8N_EMAIL:-admin@anotaai.local}
       ANOTAAI_N8N_SENHA: ${N8N_SENHA:-Anotaai123}
-      # Entrada pelo Telegram (opcional). O workflow lê estas variáveis com $env.
-      N8N_BLOCK_ENV_ACCESS_IN_NODE: "false"
       # Mostra o console.log dos nós de código em `docker compose logs n8n`.
       CODE_ENABLE_STDOUT: "true"
-      TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
-      TELEGRAM_CHAT_IDS: ${TELEGRAM_CHAT_IDS:-}
     volumes:
       - n8n_data:/home/node/.n8n
       - ./docker/n8n-entrypoint.sh:/entrypoint/anotaai.sh:ro
       - ./n8n/setup:/setup:ro
       - ./n8n/anotaai.json:/workflow/anotaai.json:ro
-      - ./n8n/telegram.json:/workflow/telegram.json:ro
     depends_on:
       - mailpit
 
