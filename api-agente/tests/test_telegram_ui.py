@@ -33,7 +33,7 @@ class RascunhoTests(unittest.TestCase):
         texto = ui.texto_rascunho(rascunho())
         self.assertIn("Pedido — confira antes de salvar", texto)
         self.assertIn("• 2x X-Tudo — R$ 28,00", texto)
-        self.assertIn("Total: R$ 40,00 (pago no pix)", texto)
+        self.assertIn("Total: R$ 40,00 (pago no Pix)", texto)
         self.assertTrue(texto.endswith("Ouvi: “Pedido, dois x tudo e um suco”"))
 
     def test_pagamento_pendente_quando_nao_dito(self):
@@ -100,7 +100,9 @@ class CliqueTests(unittest.TestCase):
 
     def test_confirmado_edita_a_mensagem_e_tira_os_botoes(self):
         a = ui.atualizacao_do_clique(self.executado())
-        self.assertTrue(a["editar"] and a["texto"].startswith("✅ Pedido registrado") and a["teclado"] == [])
+        self.assertTrue(a["editar"] and a["texto"].startswith("✅ Pedido registrado"))
+        self.assertEqual([b["callback_data"] for l in a["teclado"] for b in l],
+                         ["g:uuid-1:d", "g:uuid-1:p", "g:uuid-1:b", "g:uuid-1:c", "g:uuid-1:n"])  # pagamento pendente: pergunta como foi pago
         self.assertIn("Referência: uuid-1", a["texto"])
         self.assertEqual(a["toast"], "Confirmado!")
 

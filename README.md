@@ -145,6 +145,13 @@ Um lanche montado na hora, como "uma tapioca de frango, dois ovos, queijo e carn
 - Tudo o que a IA não achou no cardápio fica em `itens_nao_resolvidos` (`GET /catalogo/nao-resolvidos`). `POST /catalogo/nao-resolvidos/{id}/apelido` transforma o que foi dito em apelido de um produto, e ele passa a ser reconhecido nos próximos áudios.
 - No banco, `pedidos.id_produto` fica nulo no item avulso, que usa `nome_livre` e `descricao`; `pedidos_resumo.itens_sem_valor` conta os itens sem valor. Bancos antigos são migrados sozinhos, e o Supabase precisa do `alter table` de [`supabase.sql`](api-agente/supabase.sql).
 
+### Pagamento
+
+Se o áudio disser "pago no pix", o pedido já entra pago. Se não disser (ou o agente não entender a forma), o pedido é gravado como **pendente** e, no Telegram, a mensagem de "Pedido registrado" traz os botões **💵 Dinheiro, 📱 Pix, 💳 Débito, 💳 Crédito** e **⏳ Ainda não pagou**. O clique marca o pedido inteiro como pago e edita a mensagem; "Ainda não pagou" deixa pendente.
+
+- `/pagamentos` lista os pedidos ainda não pagos, do mais antigo ao mais novo (10 por vez), com os mesmos botões. O **Confirmar todos** do fim da fila não pergunta pedido por pedido: avisa quantos aguardam pagamento e leva a esse comando.
+- `PATCH /pedidos/{id_pedido}/pagamento` faz o mesmo pela API: pago exige forma, repetir a mesma mudança não altera nada e pedido cancelado não volta a ser pago. `pedidos.pago_em` guarda quando foi pago (para o relatório separar o vendido do recebido).
+
 ### Contrato de dados
 
 Saída da IA (e entrada do `/comandos/executar`):
@@ -430,7 +437,7 @@ Webhook → Escolher ação → (Enviar reposição → Confirmar reposição) o
 - [x] Entrada por **nota de voz no Telegram**: a API recolhe os áudios do dia ao ligar, processa em fila (Whisper local + Gemini), responde com botões na hora e grava o pedido com a hora do áudio.
 - [x] Backup online no Supabase, com fila local e reenvio automático.
 - [x] **Confirmação antes de gravar** (rascunho com itens, valores e total), **dúvidas com botões** de opção e **intenção falada** ("Pedido" ou "Reposição" no começo do áudio), no Telegram e na tela.
-- [x] Testes automatizados da API (205 testes, incluindo o bot com um Telegram simulado).
+- [x] Testes automatizados da API (225 testes, incluindo o bot com um Telegram simulado).
 
 Verificado: o fluxo de rascunho com **Whisper large-v3 e Gemini reais**, por áudio sintético, na API (dúvida de tamanho, escolha da opção, confirmar duas vezes sem duplicar, cancelar, chat errado, reposição com e-mail no Mailpit e pedido no Supabase); a tela no Chromium, com a API simulada; e o bot do Telegram com um Telegram simulado (fila, reinício no meio, cliques, erros). O bot real foi validado com a fila (acúmulo do dia, botões imediatos, reinício no meio, hora do áudio no pedido). O plano gratuito do Gemini limita a 15 requisições por minuto e 500 por dia.
 

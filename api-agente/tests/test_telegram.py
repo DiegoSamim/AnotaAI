@@ -223,8 +223,7 @@ class DuraveisTests(BaseBot):
         await self.rodar(self.novo_servico())
         await self.esperar(lambda: sorted(self.processados) == [11, 11, 12] or self.processados[1:] == [11, 12])
         await self.esperar(lambda: len(self.tg.de("sendMessage")) == 2)
-        with conexao() as con:
-            self.assertEqual(telegram.contar_por_estado(con), {"pronto": 2})
+        await self.esperar(lambda: self.estados() == {"pronto": 2})
 
     async def test_fila_pendente_e_retomada_ao_ligar(self):
         with conexao() as con:
@@ -264,7 +263,7 @@ class CliquesTests(BaseBot):
         self.assertEqual((resposta["callback_query_id"], resposta["text"]), ("cb1", "Confirmado!"))
         self.assertEqual((edicao["chat_id"], edicao["message_id"]), (str(CHAT), 900))
         self.assertTrue(edicao["text"].startswith("✅ Pedido registrado"))
-        self.assertEqual(edicao["reply_markup"], {"inline_keyboard": []})
+        self.assertEqual([b["callback_data"] for l in edicao["reply_markup"]["inline_keyboard"] for b in l][-1], "g:uuid-1:n")
         self.servicos.confirmar.assert_awaited_once()
         self.assertEqual(self.servicos.confirmar.await_args.args[1].chat_id, str(CHAT))
 
@@ -335,8 +334,7 @@ class ErrosTests(BaseBot):
         self.tg.empurrar(u_clique(2, botao["callback_data"], message_id=777))
         await self.esperar(lambda: any("confira antes de salvar" in t for t in self.textos()))
         self.assertEqual(self.tg.de("editMessageText")[0]["text"], "🔁 Tentando de novo…")
-        with conexao() as con:
-            self.assertEqual(telegram.contar_por_estado(con), {"pronto": 1})
+        await self.esperar(lambda: self.estados() == {"pronto": 1})
 
     async def test_limite_do_gemini_pausa_e_segue_sem_mensagem_de_erro(self):
         chamadas = []
