@@ -195,6 +195,10 @@ async def promover_a_apelido(id_item: int, corpo: NovoApelidoDoNaoResolvido):
 async def atualizar_pagamento(id_pedido: str, pagamento: Pagamento):
     if pagamento.forma_pagamento is None and pagamento.status_pagamento is None:
         raise HTTPException(status_code=422, detail="Informe a forma ou o status do pagamento.")
-    if not await _consultar(pedidos.atualizar_pagamento, id_pedido, pagamento.forma_pagamento, pagamento.status_pagamento):
+    try:
+        encontrado = await _consultar(pedidos.atualizar_pagamento, id_pedido, pagamento.forma_pagamento, pagamento.status_pagamento)
+    except pedidos.PagamentoInvalido as erro:
+        raise HTTPException(status_code=erro.status, detail=str(erro))
+    if not encontrado:
         raise HTTPException(status_code=404, detail="Pedido não encontrado.")
     return await _consultar(pedidos.detalhar, id_pedido)

@@ -44,6 +44,7 @@ create table if not exists public.pedidos (
     forma_pagamento         text check (forma_pagamento in ('dinheiro', 'pix', 'debito', 'credito')),
     status_pagamento        text not null default 'pendente' check (status_pagamento in ('pendente', 'pago', 'cancelado')),
     transcricao             text,
+    pago_em                 timestamptz,
     unique (id_pedido, id_produto),
     check (id_produto is not null or nome_livre is not null)
 );

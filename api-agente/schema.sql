@@ -43,6 +43,7 @@ CREATE TABLE IF NOT EXISTS pedidos (
     forma_pagamento        TEXT CHECK (forma_pagamento IN ('dinheiro', 'pix', 'debito', 'credito')),
     status_pagamento       TEXT NOT NULL DEFAULT 'pendente' CHECK (status_pagamento IN ('pendente', 'pago', 'cancelado')),
     transcricao            TEXT,
+    pago_em                TEXT,  -- quando foi marcado como pago (vendido hoje é diferente de recebido hoje)
     UNIQUE (id_pedido, id_produto),
     CHECK (id_produto IS NOT NULL OR nome_livre IS NOT NULL)
 );

@@ -262,13 +262,39 @@ def atualizar_valor_avulso(con, id_linha: int, unitario_centavos: int) -> bool:
     return cursor.rowcount > 0
 
 
+class PagamentoInvalido(Exception):
+    """Mudança de pagamento que não faz sentido, com o código HTTP que a API deve devolver."""
+
+    def __init__(self, status: int, mensagem: str):
+        self.status = status
+        super().__init__(mensagem)
+
+
 def atualizar_pagamento(con, id_pedido: str, forma: str | None, status: str | None) -> bool:
-    campos, params = [], []
-    if forma is not None:
-        campos.append("forma_pagamento = ?")
-        params.append(forma)
-    if status is not None:
-        campos.append("status_pagamento = ?")
-        params.append(status)
-    cursor = con.execute(f"UPDATE pedidos SET {', '.join(campos)} WHERE id_pedido = ?", [*params, id_pedido])
-    return cursor.rowcount > 0
+    """Marca forma e status do pedido inteiro. Repetir a mesma mudança não altera nada (inclusive o pago_em).
+
+    Pago exige uma forma; pedido cancelado não volta a ser pago. False se o pedido não existe."""
+    atual = con.execute(
+        "SELECT forma_pagamento, status_pagamento, pago_em FROM pedidos WHERE id_pedido = ? LIMIT 1", (id_pedido,)
+    ).fetchone()
+    if atual is None:
+        return False
+    novo_status = status or atual["status_pagamento"]
+    nova_forma = forma if forma is not None else atual["forma_pagamento"]
+    if atual["status_pagamento"] == "cancelado" and novo_status != "cancelado":
+        raise PagamentoInvalido(409, "Este pedido foi cancelado.")
+    if novo_status == "pago" and not nova_forma:
+        raise PagamentoInvalido(422, "Informe a forma de pagamento para marcar como pago.")
+    pago_em = (atual["pago_em"] or datetime.now(timezone.utc).isoformat(timespec="seconds")) if novo_status == "pago" else None
+    con.execute(
+        "UPDATE pedidos SET forma_pagamento = ?, status_pagamento = ?, pago_em = ? WHERE id_pedido = ?",
+        (nova_forma, novo_status, pago_em, id_pedido),
+    )
+    return True
+
+
+def pendentes_de_pagamento(con, limite: int = 10) -> tuple[list[dict], int]:
+    """Os pedidos ainda não pagos, do mais antigo ao mais novo (até o limite), e quantos há no total."""
+    ids = [l["id_pedido"] for l in con.execute(
+        "SELECT id_pedido FROM pedidos_resumo WHERE status_pagamento = 'pendente' ORDER BY data_hora, id_pedido")]
+    return [detalhar(con, i) for i in ids[:limite]], len(ids)

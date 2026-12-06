@@ -74,12 +74,21 @@ def _migrar_pedidos(con: sqlite3.Connection) -> None:
     con.executescript(SCHEMA.read_text(encoding="utf-8"))
     con.execute(
         "INSERT INTO pedidos (id, id_pedido, id_produto, quantidade, valor_unitario_centavos, valor_total_centavos,"
-        " data_hora, forma_pagamento, status_pagamento, transcricao)"
+        " data_hora, forma_pagamento, status_pagamento, transcricao, pago_em)"
         " SELECT id, id_pedido, id_produto, quantidade, valor_unitario_centavos, valor_total_centavos,"
-        " data_hora, forma_pagamento, status_pagamento, transcricao FROM pedidos_antiga"
+        " data_hora, forma_pagamento, status_pagamento, transcricao,"
+        " CASE WHEN status_pagamento = 'pago' THEN data_hora END FROM pedidos_antiga"
     )
     con.execute("DELETE FROM sync_pendente WHERE tabela = 'pedidos' AND id > ?", (limite,))
     con.execute("DROP TABLE pedidos_antiga")
+
+
+def _migrar_pago_em(con: sqlite3.Connection) -> None:
+    """pago_em: quando o pedido foi pago. Nos que já estavam pagos, vale a hora do pedido (o que se sabe)."""
+    colunas = {linha[1] for linha in con.execute("PRAGMA table_info(pedidos)")}
+    if "pago_em" not in colunas:
+        con.execute("ALTER TABLE pedidos ADD COLUMN pago_em TEXT")
+        con.execute("UPDATE pedidos SET pago_em = data_hora WHERE status_pagamento = 'pago'")
 
 
 def _preparar(path: str) -> None:
@@ -100,6 +109,7 @@ def _preparar(path: str) -> None:
         con.executescript(SCHEMA.read_text(encoding="utf-8"))
         _migrar(con)
         _migrar_pedidos(con)
+        _migrar_pago_em(con)
         _migrar_produtos(con)
         _migrar_rascunhos(con)
         if novo:
