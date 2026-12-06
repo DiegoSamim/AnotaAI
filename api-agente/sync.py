@@ -23,6 +23,8 @@ TABELAS = [
     ("produtos", "id_produto"),
     ("produto_apelidos", "id_apelido"),
     ("pedidos", "id"),
+    ("despesas", "id"),
+    ("despesa_itens", "id"),
 ]
 BOOLEANAS = {"produtos": ("ativo",)}
 LOTE = 500

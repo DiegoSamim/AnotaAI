@@ -16,6 +16,7 @@ from google import genai
 from google.genai import errors, types
 from pydantic import ValidationError
 
+import despesas
 import intencao
 import pedidos
 import rascunhos
@@ -47,7 +48,7 @@ async def ciclo_de_vida(_app):
     bot = telegram.criar_servico(telegram.Servicos(
         processar_audio_bytes=processar_audio_bytes, confirmar=confirmar_rascunho, responder=responder_duvida,
         intencao=definir_intencao, cancelar=cancelar_rascunho,
-        valor=informar_valor,
+        valor=informar_valor, valores_por_audio=valores_da_despesa_por_audio,
     ))
     telegram.registrar_servico(bot)
     if bot:
@@ -304,14 +305,10 @@ async def executar_interpretacao(execucao: Execucao):
 async def executar_acao(
     interpretacao: Interpretacao, transcricao: str | None = None, data_hora: str | None = None,
 ) -> Executado:
-    """Pedido: grava no banco da API. Reposição: o n8n envia o e-mail."""
+    """Pedido: grava no banco da API. Reposição e compra: viram uma despesa no banco (a reposição também vai ao grupo e ao e-mail)."""
     if interpretacao.acao == "registrar_pedido":
         return await gravar_pedido(interpretacao, transcricao, data_hora)
-    try:
-        interpretacao = await asyncio.to_thread(_conciliar, interpretacao)
-    except sqlite3.Error as exc:
-        logger.warning("Falha ao ler o catálogo: %s", exc)
-    return await enviar_ao_n8n(interpretacao)
+    return await gravar_despesa(interpretacao, transcricao, data_hora)
 
 
 def _gravar(interpretacao: Interpretacao, id_pedido: str, transcricao: str | None, data_hora: str | None = None):
@@ -343,6 +340,77 @@ async def gravar_pedido(interpretacao: Interpretacao, transcricao: str | None, d
         total_centavos=total,
         linhas=linhas,
     )
+
+
+def _gravar_despesa(interpretacao: Interpretacao, transcricao: str | None, data_hora: str | None):
+    with conexao() as con:
+        try:
+            conciliada = pedidos.conciliar(con, interpretacao)
+        except sqlite3.Error as exc:
+            logger.warning("Falha ao ler o catálogo: %s", exc)
+            conciliada = interpretacao
+        itens = [i.model_dump() for i in conciliada.itens]
+        return conciliada, despesas.criar(con, acao=conciliada.acao, itens=itens, total_centavos=conciliada.valor_total_centavos,
+                                          transcricao=transcricao, data_hora=data_hora)
+
+
+async def gravar_despesa(interpretacao: Interpretacao, transcricao: str | None, data_hora: str | None = None) -> Executado:
+    """Salva primeiro; só depois tenta avisar o grupo e o e-mail. Falha de envio não desfaz a despesa."""
+    try:
+        conciliada, despesa = await asyncio.to_thread(_gravar_despesa, interpretacao, transcricao, data_hora)
+    except sqlite3.Error as exc:
+        logger.warning("Falha ao gravar a despesa: %s", exc)
+        raise HTTPException(status_code=500, detail="Não foi possível salvar. Tente novamente.")
+    logger.info("[DESPESA] gravada id=%s %s itens=%d total=%s", despesa["id"], despesa["status"], len(despesa["itens"]), despesa["total_centavos"])
+    entregas = {}
+    if despesa["status"] == "pendente":  # compra feita só é guardada, sem avisar ninguém
+        entregas = await entregar_despesa(despesa["id"], conciliada)
+    return Executado(
+        **conciliada.model_dump(include={"acao", "itens", "pergunta"}), status="executado", comando_id=despesa["codigo"],
+        referencia=despesa["codigo"], despesa=despesa, entregas=entregas,
+    )
+
+
+async def valores_da_despesa_por_audio(conteudo: bytes, id_despesa: int) -> dict:
+    """Áudio com itens e valores de uma despesa ("banana doze, maçã três e meio, no total vinte"): mescla na despesa."""
+    try:
+        texto = await transcrever(conteudo, await asyncio.to_thread(_vocabulario))
+    except Exception as exc:
+        logger.warning("[TRANSCRICAO] falha nos valores da despesa: %s", type(exc).__name__)
+        raise HTTPException(status_code=502, detail="O serviço de transcrição está indisponível.")
+    if not texto or not agente_ativo():
+        return {"erro": "Não consegui entender os valores nesse áudio." if not texto else "O agente está desativado: não dá para ler valores por áudio."}
+    try:
+        interpretacao = await _chamar_gemini(texto, "registrar_compra")
+    except HTTPException as erro:
+        if erro.status_code == 502 and "interpretar" in str(erro.detail):  # ex.: só o total, sem nenhum item
+            return {"erro": f"Não consegui entender os itens e valores em “{texto}”."}
+        raise
+    if interpretacao.acao != "registrar_compra" or not (interpretacao.itens or interpretacao.valor_total_centavos is not None):
+        return {"erro": f"Não consegui entender os itens e valores em “{texto}”."}
+    itens = [{"nome": i.nome, "quantidade": i.quantidade, "unidade": i.unidade, "valor_centavos": i.valor_centavos} for i in interpretacao.itens]
+    try:
+        despesa = await asyncio.to_thread(_db, despesas.mesclar, id_despesa, itens, interpretacao.valor_total_centavos)
+    except despesas.ErroDespesa as erro:
+        return {"erro": str(erro)}
+    logger.info("[DESPESA] %s atualizada por áudio: %r", id_despesa, texto)
+    return {"transcricao": texto, "despesa": despesa}
+
+
+async def entregar_despesa(id_despesa: int, interpretacao: Interpretacao | None = None) -> dict[str, str]:
+    """Reposição pendente: mensagem no grupo do Telegram e e-mail (n8n). Devolve {destino: enviado|falhou|desligado}."""
+    entregas = {"grupo": await telegram.notificar_grupo(id_despesa)}
+    if interpretacao is None:
+        with conexao() as con:
+            d = despesas.obter(con, id_despesa)
+        interpretacao = Interpretacao(acao="enviar_reposicao", pergunta=None, itens=[
+            {"nome": i["nome"], "quantidade": i["quantidade"], "unidade": i["unidade"], "variacao": None} for i in d["itens"]])
+    try:
+        await enviar_ao_n8n(interpretacao)
+        entregas["email"] = "enviado"
+    except HTTPException:
+        entregas["email"] = "falhou"
+    return entregas
 
 
 async def enviar_ao_n8n(interpretacao: Interpretacao) -> Executado:
@@ -434,22 +502,25 @@ async def criar_rascunho(
                                 pergunta="Não entendi as quantidades. Pode repetir?")
         else:
             # Sem a palavra inicial e sem pistas: guarda os itens e pergunta com botões (pedido ou reposição/compra).
-            itens = [{"nome": i.nome, "quantidade": i.quantidade, "unidade": i.unidade, "variacao": i.variacao, "id_produto": None}
-                     for i in interpretacao.itens]
+            itens = [{"nome": i.nome, "quantidade": i.quantidade, "unidade": i.unidade, "variacao": i.variacao, "id_produto": None,
+                      "valor_falado_centavos": i.valor_centavos} for i in interpretacao.itens]
             logger.info("[INTENCAO] incerta, perguntando: %s", [i["nome"] for i in itens])
             r = await _rascunho_db(
                 rascunhos.criar, canal=canal, chat_id=chat_id, acao="indefinida", itens=itens, duvidas=[],
                 forma_pagamento=interpretacao.forma_pagamento, pago=interpretacao.pago, transcricao=transcricao,
-                origem_id=origem_id, origem_em=origem_em,
+                origem_id=origem_id, origem_em=origem_em, total_falado_centavos=interpretacao.valor_total_centavos,
             )
             return _para_modelo(r)
     if acao_forcada and interpretacao.acao != acao_forcada:
-        dita = "pedido" if acao_forcada == "registrar_pedido" else "reposição"
-        achou = "reposição" if acao_forcada == "registrar_pedido" else "pedido"
-        return Resposta(
-            acao="pedir_esclarecimento", itens=[], status="precisa_esclarecimento",
-            pergunta=f"Você começou com '{dita}', mas o resto da frase parece {achou}. Pode repetir?",
-        )
+        if acao_forcada in despesas.ACOES and interpretacao.acao in despesas.ACOES:
+            interpretacao = Interpretacao(**{**interpretacao.model_dump(), "acao": acao_forcada})  # reposição e compra: vale a palavra dita
+        else:
+            dita = "pedido" if acao_forcada == "registrar_pedido" else "reposição ou compra"
+            achou = "reposição ou compra" if acao_forcada == "registrar_pedido" else "pedido"
+            return Resposta(
+                acao="pedir_esclarecimento", itens=[], status="precisa_esclarecimento",
+                pergunta=f"Você começou com '{dita}', mas o resto da frase parece {achou}. Pode repetir?",
+            )
     try:
         itens, duvidas = await asyncio.to_thread(_conciliar_para_rascunho, interpretacao)
     except sqlite3.Error as exc:
@@ -460,7 +531,7 @@ async def criar_rascunho(
     r = await _rascunho_db(
         rascunhos.criar, canal=canal, chat_id=chat_id, acao=interpretacao.acao, itens=itens, duvidas=duvidas,
         forma_pagamento=interpretacao.forma_pagamento, pago=interpretacao.pago, transcricao=transcricao,
-        origem_id=origem_id, origem_em=origem_em,
+        origem_id=origem_id, origem_em=origem_em, total_falado_centavos=interpretacao.valor_total_centavos,
     )
     return _para_modelo(r)
 
@@ -506,6 +577,7 @@ def _interpretacao_do_rascunho(r: dict) -> Interpretacao:
         itens=[{"nome": i["nome"], "quantidade": i["quantidade"], "unidade": i["unidade"],
                 "variacao": i.get("variacao"), "id_produto": i.get("id_produto"), "avulso": bool(i.get("avulso")),
                 "descricao": i.get("descricao"), "valor_centavos": i.get("valor_falado_centavos")} for i in r["itens"]],
+        valor_total_centavos=r.get("total_falado_centavos"),
     )
 
 
@@ -517,14 +589,12 @@ async def confirmar_rascunho(id_rascunho: str, corpo: DonoDoRascunho = DonoDoRas
         return Executado(**r["resultado"])
     if r["estado"] != "confirmando":
         return _para_modelo(r)  # o valor mudou: mostra o resumo novo para confirmar de novo
-    pedido = r["acao"] == "registrar_pedido"
     try:
         interpretacao = _interpretacao_do_rascunho(r)
         executado = await executar_acao(interpretacao, r["transcricao"], r.get("origem_em"))
     except Exception as exc:
-        # Pedido que não gravou pode ser confirmado de novo. Reposição sem confirmação do n8n pode já ter saído.
-        incerta = not pedido
-        await asyncio.to_thread(_db, rascunhos.finalizar, id_rascunho, "incerto" if incerta else "aguardando_confirmacao")
+        # Pedido e despesa vão primeiro para o banco: se não gravou, pode ser confirmado de novo.
+        await asyncio.to_thread(_db, rascunhos.finalizar, id_rascunho, "aguardando_confirmacao")
         if isinstance(exc, HTTPException):
             raise
         logger.warning("Falha ao confirmar o rascunho %s: %s", id_rascunho, type(exc).__name__)

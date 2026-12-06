@@ -52,6 +52,9 @@ def conciliar(con, interpretacao: Interpretacao) -> Interpretacao:
             else:
                 itens[("livre", len(itens))] = item.model_dump()
             continue
+        if not pedido and chave_ja_usada(itens, produto["id_produto"]):
+            itens[("livre", len(itens))] = item.model_dump()  # o mesmo produto duas vezes numa compra: mantém as duas linhas
+            continue
         chave = produto["id_produto"]
         if chave in itens and pedido:
             itens[chave]["quantidade"] += item.quantidade
@@ -62,11 +65,16 @@ def conciliar(con, interpretacao: Interpretacao) -> Interpretacao:
             "unidade": produto["unidade"] if pedido else item.unidade,
             "variacao": None if pedido else item.variacao,
             "id_produto": chave,
+            "valor_centavos": None if pedido else item.valor_centavos,
         }
     if desconhecidos:
         raise ItemDesconhecido(desconhecidos, {n: sugerir(con, n) for n in desconhecidos})
-    base = interpretacao.model_dump(include={"acao", "pergunta", "forma_pagamento", "pago"})
+    base = interpretacao.model_dump(include={"acao", "pergunta", "forma_pagamento", "pago", "valor_total_centavos"})
     return Interpretacao(**base, itens=list(itens.values()))
+
+
+def chave_ja_usada(itens: dict, id_produto: int) -> bool:
+    return id_produto in itens
 
 
 def esclarecimento(erro: ItemDesconhecido) -> Interpretacao:

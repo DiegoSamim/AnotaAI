@@ -9,6 +9,7 @@ import os
 import secrets
 from datetime import datetime, timedelta, timezone
 
+import despesas
 import pedidos
 from pydantic import ValidationError
 from schemas import Interpretacao
@@ -75,6 +76,8 @@ def recalcular(con, r: dict) -> dict:
     pedido = r["acao"] == "registrar_pedido"
     r["itens"] = pedidos.consolidar(r["itens"], pedido)
     r["total_centavos"] = pedidos.calcular(con, r["itens"], pedido)
+    if not pedido:  # compra ou reposição: vale o total que a pessoa disse, ou a soma dos itens com valor
+        r["total_centavos"] = despesas.total_efetivo(r.get("total_falado_centavos"), [i.get("valor_falado_centavos") for i in r["itens"]])
     r["estado"] = "aguardando_confirmacao"
     return r
 
@@ -103,7 +106,7 @@ def por_origem(con, chat_id: str, origem_id: str) -> dict | None:
 
 def criar(con, *, canal: str, chat_id: str | None, acao: str, itens: list[dict], duvidas: list[dict],
           forma_pagamento: str | None, pago: bool, transcricao: str, origem_id: str | None = None,
-          origem_em: str | None = None) -> dict:
+          origem_em: str | None = None, total_falado_centavos: int | None = None) -> dict:
     # Rascunhos de ontem não servem para nada: limpa ao criar um novo.
     con.execute("DELETE FROM rascunhos WHERE expira_em < ?", (_iso(_agora() - timedelta(days=1)),))
     agora = _agora()
@@ -112,15 +115,17 @@ def criar(con, *, canal: str, chat_id: str | None, acao: str, itens: list[dict],
         "estado": "aguardando_resposta", "acao": acao, "itens": itens, "duvidas": duvidas,
         "forma_pagamento": forma_pagamento, "pago": pago, "transcricao": transcricao, "total_centavos": None,
         "resultado": None, "criado_em": _iso(agora), "expira_em": _iso(agora + validade(canal)), "origem_em": origem_em,
+        "total_falado_centavos": total_falado_centavos,
     }
     recalcular(con, r)
     registrar_nao_resolvidos(con, r)
     con.execute(
         "INSERT INTO rascunhos (id, canal, chat_id, estado, acao, itens_json, duvidas_json, forma_pagamento, pago,"
-        " transcricao, total_centavos, criado_em, expira_em, origem_id, origem_em) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        " transcricao, total_centavos, criado_em, expira_em, origem_id, origem_em, total_falado_centavos)"
+        " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         (r["id"], canal, r["chat_id"], r["estado"], acao, json.dumps(itens, ensure_ascii=False),
          json.dumps(duvidas, ensure_ascii=False), forma_pagamento, int(pago), transcricao, r["total_centavos"],
-         r["criado_em"], r["expira_em"], str(origem_id) if origem_id is not None else None, origem_em),
+         r["criado_em"], r["expira_em"], str(origem_id) if origem_id is not None else None, origem_em, total_falado_centavos),
     )
     _gravar_dados(con, r)
     return r
@@ -209,7 +214,7 @@ def informar_valor(con, id_rascunho: str, indice: int, valor_centavos: int, chat
 
 
 def definir_intencao(con, id_rascunho: str, acao: str, chat_id: str | None = None) -> dict:
-    """A pessoa escolheu "pedido" ou "reposição/compra" para um rascunho que estava sem ação definida.
+    """A pessoa escolheu pedido, reposição ou compra para um rascunho que estava sem ação definida.
 
     Só então os itens são conferidos no catálogo, porque as regras mudam: pedido só aceita produto de venda
     e quantidade inteira; reposição aceita qualquer coisa.
@@ -229,6 +234,7 @@ def definir_intencao(con, id_rascunho: str, acao: str, chat_id: str | None = Non
     try:
         interpretacao = Interpretacao(
             acao=acao, itens=itens_ia, pergunta=None, forma_pagamento=r["forma_pagamento"], pago=r["pago"],
+            valor_total_centavos=r.get("total_falado_centavos"),
         )
     except ValidationError:
         raise ErroRascunho(422, "Não consegui montar o pedido com esses itens. Envie o áudio de novo.")

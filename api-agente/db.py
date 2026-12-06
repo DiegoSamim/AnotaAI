@@ -97,6 +97,29 @@ def _migrar_nao_resolvidos(con: sqlite3.Connection) -> None:
         con.execute("ALTER TABLE itens_nao_resolvidos ADD COLUMN origem_em TEXT")
 
 
+def _recriar_rascunhos(con: sqlite3.Connection) -> None:
+    """O SQLite não altera CHECK: para aceitar a ação "registrar_compra", recria a tabela copiando as linhas
+    (os rascunhos do Telegram duram 24 h e não podem se perder)."""
+    linha = con.execute("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'rascunhos'").fetchone()
+    if not linha or "registrar_compra" in linha[0]:
+        return
+    antigas = [c[1] for c in con.execute("PRAGMA table_info(rascunhos)")]
+    con.executescript("DROP INDEX IF EXISTS idx_rascunhos_origem; ALTER TABLE rascunhos RENAME TO rascunhos_antiga;")
+    con.executescript(SCHEMA.read_text(encoding="utf-8"))
+    novas = {c[1] for c in con.execute("PRAGMA table_info(rascunhos)")}
+    comuns = ", ".join(c for c in antigas if c in novas)
+    con.execute(f"INSERT INTO rascunhos ({comuns}) SELECT {comuns} FROM rascunhos_antiga")
+    con.execute("DROP TABLE rascunhos_antiga")
+
+
+def _migrar_colunas_novas(con: sqlite3.Connection) -> None:
+    """Colunas acrescentadas depois da primeira versão das tabelas."""
+    for tabela, coluna, tipo in (("rascunhos", "total_falado_centavos", "INTEGER"), ("fila_audios", "contexto", "TEXT")):
+        colunas = {linha[1] for linha in con.execute(f"PRAGMA table_info({tabela})")}
+        if colunas and coluna not in colunas:
+            con.execute(f"ALTER TABLE {tabela} ADD COLUMN {coluna} {tipo}")
+
+
 def _preparar(path: str) -> None:
     """Cria as tabelas e, só se o arquivo for novo, o cardápio de exemplo.
 
@@ -117,6 +140,8 @@ def _preparar(path: str) -> None:
         _migrar_pedidos(con)
         _migrar_pago_em(con)
         _migrar_nao_resolvidos(con)
+        _recriar_rascunhos(con)
+        _migrar_colunas_novas(con)
         _migrar_produtos(con)
         _migrar_rascunhos(con)
         if novo:

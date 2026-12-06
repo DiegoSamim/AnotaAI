@@ -3,8 +3,8 @@
 Só vale se a palavra vier nas duas primeiras posições; no meio da frase ("faz o pedido do cliente")
 ela não decide nada. Sem a palavra, quem classifica é o Gemini, como antes.
 
-"Reposição" é uma compra ainda não feita (pendente); "compra" será uma compra concluída. Por enquanto as
-duas caem em enviar_reposicao: quando a compra concluída existir, é só trocar o destino da palavra aqui.
+"Reposição" (ou "repor", "comprar") é uma compra ainda não feita (pendente); "compra" ou "comprei" é uma compra
+concluída. As duas são despesas, em momentos diferentes.
 """
 import difflib
 import re
@@ -16,9 +16,12 @@ PALAVRAS = {
     "pedidos": "registrar_pedido",
     "reposicao": "enviar_reposicao",
     "repor": "enviar_reposicao",
-    "compra": "enviar_reposicao",  # futuro: compra concluída
-    "compras": "enviar_reposicao",
     "comprar": "enviar_reposicao",
+    "compra": "registrar_compra",
+    "compras": "registrar_compra",
+    "comprei": "registrar_compra",
+    "comprado": "registrar_compra",
+    "comprada": "registrar_compra",
 }
 ARTIGOS = {"novo", "nova", "um", "uma"}
 _PALAVRA = re.compile(r"^[\W_]*(\w+)[\W_]*(.*)$", re.DOTALL)

@@ -126,8 +126,17 @@ def relatorio_do_dia(con, dia: date) -> dict:
                        "WHERE status_pagamento = 'pendente' AND data_hora < ?", (inicio,))
     sem_valor_pedidos = _um(con, f"SELECT COUNT(DISTINCT id_pedido) AS n FROM pedidos WHERE {no_dia} AND valor_total_centavos IS NULL", janela)["n"]
 
+    compras = _um(
+        con, "SELECT COALESCE(SUM(efetivo), 0) AS gasto, COUNT(*) AS compras, COALESCE(SUM(efetivo IS NULL), 0) AS sem_valor FROM ("
+             "SELECT CASE WHEN d.total_centavos IS NOT NULL THEN d.total_centavos "
+             "ELSE (SELECT SUM(valor_centavos) FROM despesa_itens WHERE id_despesa = d.id) END AS efetivo "
+             "FROM despesas d WHERE d.status = 'comprada' AND COALESCE(d.comprada_em, d.data_hora) >= ? AND COALESCE(d.comprada_em, d.data_hora) < ?)", janela)
+    reposicoes = _um(con, "SELECT COUNT(*) AS n FROM despesas WHERE status = 'pendente'")["n"]
+
     return {
         "data": dia.isoformat(),
+        "despesas": {"gasto_centavos": compras["gasto"], "compras": compras["compras"], "sem_valor": compras["sem_valor"],
+                     "reposicoes_pendentes": reposicoes},
         "vendido_centavos": vendas["total"],
         "pedidos": pedidos,
         "ticket_medio_centavos": vendas["total"] // pedidos if pedidos else 0,

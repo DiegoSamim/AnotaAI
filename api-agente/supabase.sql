@@ -66,6 +66,37 @@ select id_pedido,
 from public.pedidos
 group by id_pedido;
 
+create table if not exists public.despesas (
+    id              integer primary key,
+    codigo          text not null unique,
+    status          text not null check (status in ('pendente', 'comprada', 'cancelada')),
+    origem          text not null check (origem in ('reposicao', 'compra')),
+    total_centavos  integer check (total_centavos >= 0),
+    data_hora       timestamptz not null,
+    comprada_em     timestamptz,
+    transcricao     text
+);
+
+create table if not exists public.despesa_itens (
+    id             integer primary key,
+    id_despesa     integer not null references public.despesas (id) on delete cascade,
+    ordem          integer not null,
+    nome           text not null,
+    id_produto     integer references public.produtos (id_produto),
+    quantidade     double precision,
+    unidade        text,
+    valor_centavos integer check (valor_centavos >= 0),
+    unique (id_despesa, ordem)
+);
+
+create index if not exists idx_despesas_status on public.despesas (status);
+create index if not exists idx_despesas_data_hora on public.despesas (data_hora);
+
+alter table public.despesas       enable row level security;
+alter table public.despesa_itens  enable row level security;
+revoke all on public.despesas, public.despesa_itens from anon, authenticated;
+grant all on public.despesas, public.despesa_itens to service_role;
+
 -- Preço em reais, para consultar no painel (o banco guarda centavos).
 create or replace view public.produtos_reais with (security_invoker = true) as
 select p.id_produto, p.nome, c.nome as categoria, c.tipo, p.valor_centavos / 100.0 as valor_reais, p.unidade, p.ativo

@@ -13,7 +13,8 @@ class Item(BaseModel):
     variacao: str | None
     # Produto do catálogo. A API preenche ou confere; o agente só aponta um id da lista que recebeu.
     id_produto: int | None = None
-    # Preço de uma unidade, só se a pessoa o disser no áudio ("por 18 reais"). Vale apenas para item avulso.
+    # Só se a pessoa disser o valor no áudio. Pedido: preço de UMA unidade, vale só para item avulso ("por 18 reais").
+    # Compra ou reposição: valor da linha inteira daquele item ("banana doze reais").
     valor_centavos: int | None = Field(default=None, ge=0)
     # Item avulso (fora do cardápio, como uma tapioca montada na hora). Preenchidos pela API, nunca pelo agente.
     avulso: bool = False
@@ -40,17 +41,21 @@ FormaPagamento = Literal["dinheiro", "pix", "debito", "credito"]
 class Interpretacao(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     # intencao_incerta: sem a palavra inicial nem pistas, não dá para saber se é pedido ou reposição/compra.
-    acao: Literal["registrar_pedido", "enviar_reposicao", "pedir_esclarecimento", "intencao_incerta"]
+    acao: Literal["registrar_pedido", "enviar_reposicao", "registrar_compra", "pedir_esclarecimento", "intencao_incerta"]
     itens: list[Item]
     pergunta: str | None
     # Só em pedido, e só quando dito no áudio. Sem menção: forma nula e pagamento pendente.
     forma_pagamento: FormaPagamento | None = None
     pago: bool = False
+    # Só em compra ou reposição, e só quando a pessoa disser o total gasto ("deu 80 reais no total").
+    valor_total_centavos: int | None = Field(default=None, ge=0)
 
     @model_validator(mode="after")
     def validar_acao(self):
-        if self.acao in ("enviar_reposicao", "pedir_esclarecimento"):
+        if self.acao in ("enviar_reposicao", "registrar_compra", "pedir_esclarecimento"):
             self.forma_pagamento, self.pago = None, False
+        if self.acao not in ("enviar_reposicao", "registrar_compra", "intencao_incerta"):
+            self.valor_total_centavos = None
         if self.acao == "pedir_esclarecimento":
             if self.itens or not self.pergunta:
                 raise ValueError("Esclarecimento exige pergunta e lista vazia.")
@@ -86,6 +91,30 @@ class LinhaPedido(BaseModel):
     valor_total_centavos: int | None = None
 
 
+class ItemDespesa(BaseModel):
+    ordem: int
+    nome: str
+    quantidade: float | None = None
+    unidade: str | None = None
+    valor_centavos: int | None = None
+
+
+class Despesa(BaseModel):
+    """Uma reposição (pendente) ou compra (feita) guardada no banco."""
+    id: int
+    codigo: str
+    status: Literal["pendente", "comprada", "cancelada"]
+    origem: Literal["reposicao", "compra"]
+    data_hora: str
+    comprada_em: str | None = None
+    itens: list[ItemDespesa]
+    total_centavos: int | None = None  # o que vale: o informado, ou a soma dos itens com valor
+    total_informado_centavos: int | None = None
+    detalhado_centavos: int | None = None
+    sem_detalhe_centavos: int | None = None
+    itens_somam_mais_que_o_total: bool = False
+
+
 class Executado(Interpretacao):
     status: Literal["executado"]
     comando_id: str
@@ -94,6 +123,9 @@ class Executado(Interpretacao):
     status_pagamento: Literal["pendente", "pago", "cancelado"] | None = None
     total_centavos: int | None = None
     linhas: list[LinhaPedido] = []
+    # Compra ou reposição: a despesa gravada e como foi a entrega ao grupo e ao e-mail.
+    despesa: Despesa | None = None
+    entregas: dict[str, str] = {}
 
 
 
@@ -132,7 +164,7 @@ class Rascunho(BaseModel):
     id: str
     estado: Literal["aguardando_intencao", "aguardando_resposta", "aguardando_confirmacao", "confirmado", "cancelado", "expirado", "incerto"]
     # "indefinida": a pessoa ainda vai dizer se é pedido ou reposição/compra (estado aguardando_intencao).
-    acao: Literal["registrar_pedido", "enviar_reposicao", "indefinida"]
+    acao: Literal["registrar_pedido", "enviar_reposicao", "registrar_compra", "indefinida"]
     itens: list[ItemRascunho]
     duvidas: list[Duvida] = []
     total_centavos: int | None = None
@@ -163,7 +195,7 @@ class ValorDoItem(BaseModel):
 class EscolhaDeIntencao(BaseModel):
     """Corpo de POST /rascunhos/{id}/intencao."""
     model_config = ConfigDict(extra="forbid")
-    acao: Literal["registrar_pedido", "enviar_reposicao"]
+    acao: Literal["registrar_pedido", "enviar_reposicao", "registrar_compra"]
     chat_id: str | None = None
 
 

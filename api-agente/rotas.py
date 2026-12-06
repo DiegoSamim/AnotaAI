@@ -7,7 +7,9 @@ from pydantic import BaseModel, ConfigDict, Field
 
 import catalogo
 import pedidos
+import despesas
 import relatorios
+import telegram
 from db import conexao
 from schemas import FormaPagamento
 from catalogo import normalizar
@@ -128,6 +130,56 @@ async def alterar_produto(id_produto: int, alteracao: AlteracaoProduto):
     if resultado is None:
         raise HTTPException(status_code=404, detail="Produto não encontrado.")
     return resultado
+
+
+class AcaoDaDespesa(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    acao: Literal["comprar", "cancelar", "desfazer"]
+
+
+class ValoresDaDespesa(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    texto: str = Field(min_length=1, max_length=200)  # o mesmo que se digita no bot: "80", "12 3,5 4" ou "1=12 total 80"
+
+
+@router.get("/despesas")
+async def listar_despesas(status: Literal["pendente", "comprada", "cancelada"] | None = None, de: str | None = None, ate: str | None = None):
+    lista, _ = await _consultar(despesas.listar, status, de, ate)
+    return lista
+
+
+@router.get("/despesas/{id_despesa}")
+async def ver_despesa(id_despesa: int):
+    d = await _consultar(despesas.obter, id_despesa)
+    if d is None:
+        raise HTTPException(status_code=404, detail="Despesa não encontrada.")
+    return d
+
+
+@router.post("/despesas/{id_despesa}/status")
+async def mudar_status_da_despesa(id_despesa: int, corpo: AcaoDaDespesa):
+    """Marca como comprada, cancela ou desfaz (volta a pendente). Atualiza a mensagem do grupo."""
+    try:
+        d = await _consultar(despesas.mudar_status, id_despesa, corpo.acao)
+    except despesas.ErroDespesa as erro:
+        raise HTTPException(status_code=erro.status, detail=str(erro))
+    await telegram.atualizar_grupo(id_despesa)
+    return d
+
+
+@router.patch("/despesas/{id_despesa}/valores")
+async def informar_valores_da_despesa(id_despesa: int, corpo: ValoresDaDespesa):
+    """Total ou valor de cada item, no mesmo formato do bot (por exemplo "80" ou "12 3,5 4")."""
+    d = await _consultar(despesas.obter, id_despesa)
+    if d is None:
+        raise HTTPException(status_code=404, detail="Despesa não encontrada.")
+    try:
+        valores = despesas.interpretar_valores(corpo.texto, len(d["itens"]))
+    except ValueError as erro:
+        raise HTTPException(status_code=422, detail=str(erro))
+    d = await _consultar(despesas.aplicar_valores, id_despesa, valores)
+    await telegram.atualizar_grupo(id_despesa)
+    return d
 
 
 @router.get("/relatorios/dia")
