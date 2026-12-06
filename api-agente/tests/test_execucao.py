@@ -97,7 +97,8 @@ class ExecucaoTests(unittest.IsolatedAsyncioTestCase):
              patch("main.httpx.AsyncClient", return_value=cliente):
             resposta = await executar(self.entrada)
         self.assertEqual(resposta.status, "executado")
-        self.assertIsNone(resposta.referencia)
+        self.assertEqual((resposta.despesa.status, resposta.entregas["email"]), ("pendente", "enviado"))  # salva no banco e avisa o e-mail
+        self.assertEqual(resposta.referencia, resposta.despesa.codigo)
         enviado = cliente.post.await_args.kwargs["json"]
         self.assertEqual(enviado["itens"][0]["nome"], "Pão")
         cliente.post.assert_awaited_once()
@@ -115,28 +116,27 @@ class ExecucaoTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(resposta.status, "precisa_esclarecimento")
         cliente.assert_not_called()
 
-    async def test_timeout_retorna_identificador_sem_repetir(self):
+    async def test_timeout_do_email_nao_perde_a_despesa_nem_repete(self):
         cliente = self.cliente(side_effect=httpx.ReadTimeout("timeout"))
         with patch("main.interpretar", new=AsyncMock(return_value=self.reposicao)), \
-             patch("main.httpx.AsyncClient", return_value=cliente), \
-             self.assertRaises(HTTPException) as erro:
-            await executar(self.entrada)
-        self.assertEqual(erro.exception.status_code, 504)
-        self.assertTrue(erro.exception.detail["comando_id"])
+             patch("main.httpx.AsyncClient", return_value=cliente):
+            resposta = await executar(self.entrada)
+        self.assertEqual((resposta.status, resposta.despesa.status, resposta.entregas["email"]), ("executado", "pendente", "falhou"))
         cliente.post.assert_awaited_once()
+        with conexao() as con:
+            self.assertEqual(con.execute("SELECT COUNT(*) FROM despesas").fetchone()[0], 1)
 
-    async def test_confirmacao_invalida_nao_e_sucesso(self):
+    async def test_confirmacao_invalida_do_email_nao_perde_a_despesa(self):
         cliente = self.cliente(return_value=httpx.Response(
             200,
             json={"status": "executado", "acao": "enviar_reposicao", "comando_id": "outro"},
             request=httpx.Request("POST", "http://test"),
         ))
         with patch("main.interpretar", new=AsyncMock(return_value=self.reposicao)), \
-             patch("main.httpx.AsyncClient", return_value=cliente), \
-             self.assertRaises(HTTPException) as erro:
-            await executar(self.entrada)
-        self.assertEqual(erro.exception.status_code, 502)
-        self.assertTrue(erro.exception.detail["comando_id"])
+             patch("main.httpx.AsyncClient", return_value=cliente):
+            resposta = await executar(self.entrada)
+        self.assertEqual(resposta.entregas["email"], "falhou")  # confirmação inválida do n8n: a despesa continua salva
+        self.assertEqual(resposta.despesa.status, "pendente")
 
     async def test_reposicao_de_item_fora_do_catalogo_segue_como_dito(self):
         reposicao = Execucao(

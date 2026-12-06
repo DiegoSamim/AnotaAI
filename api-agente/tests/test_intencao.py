@@ -11,8 +11,13 @@ class IntencaoTests(unittest.TestCase):
     def test_reposicao_com_ou_sem_acento_e_compra(self):
         self.assertEqual(intencao.detectar("Reposição de tomate e queijo")[0], "enviar_reposicao")
         self.assertEqual(intencao.detectar("Reposicao tomate"), ("enviar_reposicao", "tomate"))
-        # Compra concluída ainda não existe: por enquanto cai em reposição.
-        self.assertEqual(intencao.detectar("Compra de pão")[0], "enviar_reposicao")
+        self.assertEqual(intencao.detectar("Repor o café")[0], "enviar_reposicao")
+        self.assertEqual(intencao.detectar("Comprar leite")[0], "enviar_reposicao")  # a comprar: ainda pendente
+
+    def test_compra_ja_feita(self):
+        self.assertEqual(intencao.detectar("Compra de pão"), ("registrar_compra", "de pão"))
+        self.assertEqual(intencao.detectar("Comprei frutas, deu 80 reais")[0], "registrar_compra")
+        self.assertEqual(intencao.detectar("Compras: tomate")[0], "registrar_compra")
 
     def test_artigo_antes_da_palavra(self):
         self.assertEqual(intencao.detectar("Um pedido: dois cafés"), ("registrar_pedido", "dois cafés"))

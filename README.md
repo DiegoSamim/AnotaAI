@@ -145,6 +145,27 @@ Um lanche montado na hora, como "uma tapioca de frango, dois ovos, queijo e carn
 - Tudo o que a IA não achou no cardápio fica em `itens_nao_resolvidos` (`GET /catalogo/nao-resolvidos`). `POST /catalogo/nao-resolvidos/{id}/apelido` transforma o que foi dito em apelido de um produto, e ele passa a ser reconhecido nos próximos áudios.
 - No banco, `pedidos.id_produto` fica nulo no item avulso, que usa `nome_livre` e `descricao`; `pedidos_resumo.itens_sem_valor` conta os itens sem valor. Bancos antigos são migrados sozinhos, e o Supabase precisa do `alter table` de [`supabase.sql`](api-agente/supabase.sql).
 
+### Despesas: reposição e compra
+
+Reposição e compra são a mesma coisa em momentos diferentes, guardadas na tabela `despesas` (com os itens em `despesa_itens`):
+
+| Como falar | O que vira | O que acontece |
+|---|---|---|
+| "Reposição de tomate e queijo", "preciso comprar café", "acabou o leite" | despesa **pendente** | é salva e enviada ao **grupo do Telegram** e ao e-mail |
+| "Compra, ...", "comprei banana, maçã e laranja, deu 80 reais", "gastei 50 com café" | despesa **comprada** | só é salva (não avisa o grupo) |
+
+Sem a palavra inicial e sem pista, o bot pergunta com três botões: **Pedido, Reposição (a comprar) ou Compra (já comprei)**. A despesa é salva antes de qualquer envio, então uma falha no grupo ou no e-mail avisa e oferece **🔁 Enviar ao grupo**, sem perder nada.
+
+**Total ou item por item.** Dá para falar só o total ("deu 80 reais"), o valor de cada item ("banana doze reais, maçã três e meio") ou os dois. Vale o total informado; sem total, vale a soma dos itens com valor. Com total e itens com valor, a diferença aparece como "sem detalhe", e se os itens somarem mais que o total a mensagem avisa. O valor de um item é o da linha inteira (todas as unidades).
+
+**No bot** (o grupo só visualiza):
+- A mensagem da despesa tem **✅ Comprei, 💲 Valores e ❌ Cancelar**. Depois de comprada ou cancelada ficam **💲 Valores** e **↩️ Desfazer** ou **↩️ Reabrir**: tudo é reversível, sem tela de confirmação.
+- `/reposicoes` lista as pendentes (10 por vez) e `/compras [dia]` as compras do dia, cada uma com seus botões.
+- **💲 Valores** mostra os itens numerados com um botão **❌ Cancelar** (para quem clicou sem querer: nada é alterado), e a sua próxima mensagem (vale por 30 minutos) é a resposta: `80` é o total; vários valores na ordem dos itens, separados por espaço (`12 3,5 4`, e `-` pula um item), são os itens; `1=12 3=8,50` muda só esses itens; `total 80` e `1=` (apaga) também valem. Uma lista completa troca o total pela soma. Em vez de texto, dá para mandar um **áudio** ("banana doze, maçã três e meio, no total vinte"): os itens com o mesmo nome recebem o valor, os novos são acrescentados e o resto fica como está.
+- `/id` mostra o id do chat (inclusive de um grupo).
+
+Pela API: `GET /despesas`, `GET /despesas/{id}`, `POST /despesas/{id}/status` (comprar, cancelar, desfazer) e `PATCH /despesas/{id}/valores` (o mesmo texto do bot). O resumo do dia ganha a linha de despesas.
+
 ### Pagamento
 
 Se o áudio disser "pago no pix", o pedido já entra pago. Se não disser (ou o agente não entender a forma), o pedido é gravado como **pendente** e, no Telegram, a mensagem de "Pedido registrado" traz os botões **💵 Dinheiro, 📱 Pix, 💳 Débito, 💳 Crédito** e **⏳ Ainda não pagou**. O clique marca o pedido inteiro como pago e edita a mensagem; "Ainda não pagou" deixa pendente.
@@ -252,6 +273,7 @@ O SQLite continua sendo o banco principal. Com `SUPABASE_URL` e `SUPABASE_SECRET
 | `POST /rascunhos` | Texto para rascunho (é o que a tela usa). Devolve o rascunho ou um pedido de esclarecimento. |
 | `GET /rascunhos/{id}` | Situação do rascunho. |
 | `POST /rascunhos/{id}/responder` | Resolve uma dúvida escolhendo uma opção (`id_produto`), registrando como item avulso (`avulso: true`) ou tirando o item (`id_produto` nulo). |
+| `GET /despesas`, `POST /despesas/{id}/status`, `PATCH /despesas/{id}/valores` | Reposições e compras: lista, marca como comprada, cancela, desfaz e informa valores. |
 | `POST /rascunhos/{id}/valor` | Informa o valor de uma unidade de um item avulso (`indice`, `valor_centavos`). |
 | `POST /rascunhos/{id}/confirmar` | Grava o pedido ou envia a reposição. Repetir devolve o mesmo resultado. 409 se ainda há dúvida, 410 se expirou, 403 se o chat não for o dono. |
 | `POST /rascunhos/{id}/intencao` | Define "pedido" (`registrar_pedido`) ou "reposição/compra" (`enviar_reposicao`) quando a pessoa não disse e a IA ficou em dúvida. |
@@ -339,6 +361,14 @@ docker compose down -v     # para tudo e apaga os dados (recomeça do zero)
 5. No `.env`, ligue o agente: `AGENTE_ATIVO=true` (e preencha `GEMINI_API_KEY`). Rode `docker compose up -d` de novo.
 6. Mande uma **nota de voz**, por exemplo: "Dois x-tudo e um suco de laranja, pago no Pix" (começar por "Pedido" ou "Reposição" é opcional e ajuda). O bot responde com o resumo (itens, valores e total) e os botões **✅ Confirmar** e **❌ Cancelar**.
 7. Se não ficar claro se é pedido ou reposição, ou houver dúvida de item (por exemplo, o tamanho do suco), o bot pergunta com **botões**. Escolha uma, confira o resumo e confirme. O pedido só é gravado no clique em Confirmar.
+
+**Grupo das reposições (opcional).** O grupo só mostra as reposições pendentes (cada uma é atualizada quando for comprada ou cancelada); os botões e comandos ficam no bot. Para ligar:
+1. No Telegram, crie um grupo e adicione o bot e quem vai comprar. O bot precisa ser membro; não precisa ser administrador.
+2. No grupo, mande `/id`. O bot responde com o número do grupo, que começa com `-` (por exemplo `-1001234567890`).
+3. No `.env` da raiz, preencha `TELEGRAM_GRUPO_COMPRAS=-1001234567890` e rode `docker compose up -d`.
+4. Mande um áudio "Reposição de tomate e queijo", confirme no bot e veja a mensagem chegar ao grupo.
+
+Se o bot não responder ao `/id` no grupo, no @BotFather use `/mybots`, escolha o bot, depois *Bot Settings > Group Privacy* e confira que o bot foi adicionado ao grupo (comandos funcionam mesmo com a privacidade ligada). Mensagens, áudios e botões enviados dentro do grupo são ignorados.
 
 **Rotina do dia.** As atendentes mandam os áudios ao bot durante o dia, com o servidor desligado. O Telegram guarda as mensagens do bot por **até 24 horas**. À noite, ao ligar o servidor (`docker compose up -d`), a API:
 
@@ -444,7 +474,7 @@ Webhook → Escolher ação → (Enviar reposição → Confirmar reposição) o
 - [x] Entrada por **nota de voz no Telegram**: a API recolhe os áudios do dia ao ligar, processa em fila (Whisper local + Gemini), responde com botões na hora e grava o pedido com a hora do áudio.
 - [x] Backup online no Supabase, com fila local e reenvio automático.
 - [x] **Confirmação antes de gravar** (rascunho com itens, valores e total), **dúvidas com botões** de opção e **intenção falada** ("Pedido" ou "Reposição" no começo do áudio), no Telegram e na tela.
-- [x] Testes automatizados da API (249 testes, incluindo o bot com um Telegram simulado).
+- [x] Testes automatizados da API (306 testes, incluindo o bot com um Telegram simulado).
 
 Verificado: o fluxo de rascunho com **Whisper large-v3 e Gemini reais**, por áudio sintético, na API (dúvida de tamanho, escolha da opção, confirmar duas vezes sem duplicar, cancelar, chat errado, reposição com e-mail no Mailpit e pedido no Supabase); a tela no Chromium, com a API simulada; e o bot do Telegram com um Telegram simulado (fila, reinício no meio, cliques, erros). O bot real foi validado com a fila (acúmulo do dia, botões imediatos, reinício no meio, hora do áudio no pedido). O plano gratuito do Gemini limita a 15 requisições por minuto e 500 por dia.
 
@@ -460,9 +490,7 @@ Verificado: o fluxo de rascunho com **Whisper large-v3 e Gemini reais**, por áu
 
 ### Próximos passos
 
-1. **Receber o áudio também pelo WhatsApp.** O Telegram já funciona. O WhatsApp (Cloud API da Meta) usaria o mesmo endpoint `/comandos/audio`, trocando só o gatilho no n8n.
-2. **Usar o histórico de pedidos para ajudar o agente.** Enviar ao prompt os itens mais pedidos do estabelecimento (ex.: "X-tudo", "Coca lata"), para o modelo acertar nomes e variações. Isso resolve "o pedido de sempre" com confirmação.
-3. **Substituir a IA quando ela não for necessária.** O catálogo já tem a busca por nome e apelido que a API usa para conferir os itens ([`catalogo.py`](api-agente/catalogo.py)). Falta usá-la como caminho direto para falas simples, sem chamar o Gemini, e como plano B quando o Gemini estiver indisponível ou no limite.
-4. **Relatórios e outros destinos.** O histórico já está no SQLite. Falta expor relatórios (vendas por dia e por produto), exportar para o Google Sheets e, para várias lojas, migrar para PostgreSQL.
-5. **Enviar a lista de reposição para o celular do responsável** pelo bot, além do e-mail. Hoje o bot só responde a quem enviou o áudio.
-6. **Mais ações e mais comércios.** Avisar a cozinha, registrar perdas, e permitir catálogos e destinatários por estabelecimento.
+1. **Usar o histórico de pedidos para ajudar o agente.** Enviar ao prompt os itens mais pedidos do estabelecimento (ex.: "X-tudo", "Coca lata"), para o modelo acertar nomes e variações. Isso resolve "o pedido de sempre" com confirmação.
+2. **Substituir a IA quando ela não for necessária.** O catálogo já tem a busca por nome e apelido que a API usa para conferir os itens ([`catalogo.py`](api-agente/catalogo.py)). Falta usá-la como caminho direto para falas simples, sem chamar o Gemini, e como plano B quando o Gemini estiver indisponível ou no limite.
+3. **Relatórios e outros destinos.** O histórico já está no SQLite. Falta expor relatórios (vendas por dia e por produto), exportar para o Google Sheets e, para várias lojas, migrar para PostgreSQL.
+4. **Mais ações e mais comércios.** Avisar a cozinha, registrar perdas, e permitir catálogos e destinatários por estabelecimento.

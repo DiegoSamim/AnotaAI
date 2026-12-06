@@ -274,22 +274,27 @@ class RascunhoTests(unittest.TestCase):
 
     # --- reposição ---
 
-    def test_reposicao_passa_pela_confirmacao_e_usa_o_n8n(self):
+    def test_reposicao_passa_pela_confirmacao_vira_despesa_pendente_e_avisa_o_email(self):
         r = self.criar(reposicao(item("tomate", 2), item("orégano")), texto="Reposição de tomate e orégano")
         self.assertEqual((r["acao"], r["estado"], r["total_centavos"]), ("enviar_reposicao", "aguardando_confirmacao", None))
         feito = Executado(acao="enviar_reposicao", itens=[item("Tomate", 2)], pergunta=None, status="executado", comando_id="c1", referencia=None)
         with patch("main.enviar_ao_n8n", new=AsyncMock(return_value=feito)) as n8n:
             executado = self.cliente.post(f"/rascunhos/{r['id']}/confirmar").json()
         self.assertEqual(executado["status"], "executado")
+        self.assertEqual((executado["despesa"]["status"], executado["despesa"]["origem"], executado["entregas"]["email"]), ("pendente", "reposicao", "enviado"))
         n8n.assert_awaited_once()
 
-    def test_reposicao_sem_confirmacao_do_n8n_fica_incerta_e_nao_repete(self):
+    def test_falha_do_email_nao_perde_a_reposicao_nem_repete_ao_confirmar_de_novo(self):
         r = self.criar(reposicao(item("tomate")), texto="Reposição de tomate")
         erro = HTTPException(status_code=504, detail={"message": "Não foi possível confirmar a execução.", "comando_id": "c9"})
-        with patch("main.enviar_ao_n8n", new=AsyncMock(side_effect=erro)):
-            self.assertEqual(self.cliente.post(f"/rascunhos/{r['id']}/confirmar").status_code, 504)
-        self.assertEqual(self.cliente.get(f"/rascunhos/{r['id']}").json()["estado"], "incerto")
-        self.assertEqual(self.cliente.post(f"/rascunhos/{r['id']}/confirmar").status_code, 409)
+        with patch("main.enviar_ao_n8n", new=AsyncMock(side_effect=erro)) as n8n:
+            primeira = self.cliente.post(f"/rascunhos/{r['id']}/confirmar")
+            segunda = self.cliente.post(f"/rascunhos/{r['id']}/confirmar")
+        self.assertEqual((primeira.status_code, primeira.json()["entregas"]["email"]), (200, "falhou"))
+        self.assertEqual(segunda.json()["despesa"]["codigo"], primeira.json()["despesa"]["codigo"])
+        n8n.assert_awaited_once()
+        with conexao() as con:
+            self.assertEqual(con.execute("SELECT COUNT(*) FROM despesas").fetchone()[0], 1)
 
     def test_falha_ao_gravar_pedido_permite_confirmar_de_novo(self):
         r = self.criar(pedido(item("x tudo")))

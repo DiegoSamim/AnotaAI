@@ -78,8 +78,9 @@ class RascunhoTests(unittest.TestCase):
         self.assertIn("pedido ou uma reposição/compra", texto)
         self.assertIn("• 2x pão", texto)
         teclado = ui.teclado_rascunho(r)
-        self.assertEqual([b["callback_data"] for l in teclado for b in l], ["i:ab12cd34:p", "i:ab12cd34:r", "x:ab12cd34"])
-        self.assertIn("Reposição / Compra", teclado[0][1]["text"])
+        self.assertEqual([b["callback_data"] for l in teclado for b in l], ["i:ab12cd34:p", "i:ab12cd34:r", "i:ab12cd34:c", "x:ab12cd34"])
+        self.assertIn("Reposição", teclado[1][0]["text"])
+        self.assertIn("Compra", teclado[1][1]["text"])
 
     def test_aviso_e_cabecalho_da_fila(self):
         texto = ui.texto_rascunho(rascunho(aviso="O valor mudou desde o resumo."), cabecalho="🕐 Áudio das 14:32 (3 de 25)")

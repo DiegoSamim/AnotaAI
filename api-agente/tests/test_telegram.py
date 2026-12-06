@@ -111,8 +111,8 @@ class BaseBot(unittest.IsolatedAsyncioTestCase):
         self.processados.append(int(origem_id))
         return ComandoAudio(transcricao="Pedido, dois x tudo", resultado=rasc(id_=f"r{origem_id}"))
 
-    def novo_servico(self, chats=(str(CHAT),)):
-        return telegram.ServicoTelegram("TOKEN", set(chats), self.servicos, espera=1, transporte=httpx.MockTransport(self.tg.tratar))
+    def novo_servico(self, chats=(str(CHAT),), grupo=None):
+        return telegram.ServicoTelegram("TOKEN", set(chats), self.servicos, espera=1, transporte=httpx.MockTransport(self.tg.tratar), grupo=grupo)
 
     async def esperar(self, condicao, tempo=4.0):
         limite = time.monotonic() + tempo

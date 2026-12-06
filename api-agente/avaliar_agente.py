@@ -85,6 +85,11 @@ CASOS = [
     ("três pacotes de pão e dois quilos de queijo", "R 3 pao; 2 queijo"),
     ("preciso comprar café e leite", "R cafe; leite"),
     ("dois pães e um queijo", "INTENCAO?"),
+    # compra já feita, com o total ou o valor de cada item
+    ("Comprei banana, maçã e laranja, deu oitenta reais", "C banana; laranja; maçã |total 80"),
+    ("Compra, uma caixa de refrigerante por cento e vinte reais e três quilos de tomate por quinze", "C 3 tomate=15; 1 caixa de refrigerante=120"),
+    ("Gastei cinquenta reais com café e leite", "C cafe; leite |total 50"),
+    ("Reposição de banana e maçã", "R banana; maçã"),
 ]
 
 
@@ -105,8 +110,11 @@ def assinatura(r):
                 partes.append(q + i.nome)
         else:
             nome = catalogo.normalizar(i.nome)
-            partes.append((f"{i.quantidade:g} " if i.quantidade is not None else "") + nome)
-    texto = ("P " if pedido else "R ") + "; ".join(partes if pedido else sorted(partes))
+            valor = f"={i.valor_falado_centavos / 100:g}" if r.acao == "registrar_compra" and i.valor_falado_centavos is not None else ""
+            partes.append((f"{i.quantidade:g} " if i.quantidade is not None else "") + nome + valor)
+    texto = ("P " if pedido else "C " if r.acao == "registrar_compra" else "R ") + "; ".join(partes if pedido else sorted(partes))
+    if r.acao in ("registrar_compra", "enviar_reposicao") and r.total_centavos is not None and not any("=" in p for p in partes):
+        texto += f" |total {r.total_centavos / 100:g}"
     if pedido and r.pago and r.forma_pagamento:
         texto += f" |{r.forma_pagamento}"
     return texto
