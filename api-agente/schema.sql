@@ -51,6 +51,11 @@ CREATE TABLE IF NOT EXISTS pedidos (
 CREATE INDEX IF NOT EXISTS idx_pedidos_id_pedido ON pedidos (id_pedido);
 CREATE INDEX IF NOT EXISTS idx_pedidos_data_hora ON pedidos (data_hora);
 
+-- Preço em reais, para consultar no DBeaver (o banco guarda centavos).
+CREATE VIEW IF NOT EXISTS produtos_reais AS
+SELECT p.id_produto, p.nome, c.nome AS categoria, c.tipo, p.valor_centavos / 100.0 AS valor_reais, p.unidade, p.ativo
+FROM produtos p JOIN categorias c USING (id_categoria);
+
 CREATE VIEW IF NOT EXISTS pedidos_resumo AS
 SELECT id_pedido,
        MIN(data_hora)             AS data_hora,
@@ -72,7 +77,8 @@ CREATE TABLE IF NOT EXISTS itens_nao_resolvidos (
     resultado            TEXT NOT NULL CHECK (resultado IN ('avulso', 'sem_opcao')),
     valor_falado_centavos INTEGER,
     id_produto_apelido   INTEGER REFERENCES produtos (id_produto),  -- preenchido quando o dono cadastra o apelido
-    criado_em            TEXT NOT NULL
+    criado_em            TEXT NOT NULL,
+    origem_em            TEXT   -- hora do áudio: o relatório do dia conta pelo dia em que a pessoa falou
 );
 
 -- Fila de sincronização com o Supabase (backup online). Os gatilhos anotam toda alteração,

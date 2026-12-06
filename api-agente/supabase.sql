@@ -66,12 +66,17 @@ select id_pedido,
 from public.pedidos
 group by id_pedido;
 
+-- Preço em reais, para consultar no painel (o banco guarda centavos).
+create or replace view public.produtos_reais with (security_invoker = true) as
+select p.id_produto, p.nome, c.nome as categoria, c.tipo, p.valor_centavos / 100.0 as valor_reais, p.unidade, p.ativo
+from public.produtos p join public.categorias c using (id_categoria);
+
 alter table public.categorias       enable row level security;
 alter table public.produtos         enable row level security;
 alter table public.produto_apelidos enable row level security;
 alter table public.pedidos          enable row level security;
 
-revoke all on public.categorias, public.produtos, public.produto_apelidos, public.pedidos, public.pedidos_resumo
+revoke all on public.categorias, public.produtos, public.produto_apelidos, public.pedidos, public.pedidos_resumo, public.produtos_reais
     from anon, authenticated;
-grant all on public.categorias, public.produtos, public.produto_apelidos, public.pedidos, public.pedidos_resumo
+grant all on public.categorias, public.produtos, public.produto_apelidos, public.pedidos, public.pedidos_resumo, public.produtos_reais
     to service_role;

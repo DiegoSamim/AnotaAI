@@ -19,6 +19,7 @@ from pydantic import ValidationError
 import intencao
 import pedidos
 import rascunhos
+import relatorios
 import sync
 import telegram
 from catalogo import catalogo_para_prompt, vocabulario_para_whisper
@@ -279,6 +280,11 @@ async def processar_audio_bytes(
         raise HTTPException(status_code=422, detail="Não identifiquei fala no áudio. Tente novamente.")
     if len(texto) > 3000:
         raise HTTPException(status_code=422, detail="O áudio é longo demais. Envie um áudio mais curto.")
+
+    dia_do_relatorio = relatorios.detectar_por_voz(texto)
+    if dia_do_relatorio:
+        logger.info("[RELATORIO] pedido por voz para %s: %r", dia_do_relatorio, texto)
+        return ComandoAudio(transcricao=texto, relatorio_dia=dia_do_relatorio.isoformat())
 
     if not agente_ativo():
         logger.info("[AGENTE] DESATIVADO (AGENTE_ATIVO=false): o texto NÃO foi enviado ao Gemini nem ao n8n de ação")

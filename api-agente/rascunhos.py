@@ -88,10 +88,10 @@ def registrar_nao_resolvidos(con, r: dict) -> None:
         if item.get("avulso") or indice in sem_opcao:
             dito = item.get("dito") or next((d["dito"] for d in r["duvidas"] if d["indice"] == indice), None) or item["nome"]
             con.execute(
-                "INSERT INTO itens_nao_resolvidos (texto_dito, transcricao, rascunho_id, resultado, valor_falado_centavos, criado_em)"
-                " VALUES (?, ?, ?, ?, ?, ?)",
+                "INSERT INTO itens_nao_resolvidos (texto_dito, transcricao, rascunho_id, resultado, valor_falado_centavos, criado_em, origem_em)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?)",
                 (dito, r["transcricao"], r["id"], "avulso" if item.get("avulso") else "sem_opcao",
-                 item.get("valor_falado_centavos"), _iso(_agora())),
+                 item.get("valor_falado_centavos"), _iso(_agora()), r.get("origem_em")),
             )
 
 
@@ -189,9 +189,9 @@ def responder(con, id_rascunho: str, indice: int, id_produto: int | None, chat_i
 
 def registrar_nao_resolvidos_do_item(con, r: dict, item: dict) -> None:
     con.execute(
-        "INSERT INTO itens_nao_resolvidos (texto_dito, transcricao, rascunho_id, resultado, valor_falado_centavos, criado_em)"
-        " VALUES (?, ?, ?, 'avulso', ?, ?)",
-        (item.get("dito") or item["nome"], r["transcricao"], r["id"], item.get("valor_falado_centavos"), _iso(_agora())),
+        "INSERT INTO itens_nao_resolvidos (texto_dito, transcricao, rascunho_id, resultado, valor_falado_centavos, criado_em, origem_em)"
+        " VALUES (?, ?, ?, 'avulso', ?, ?, ?)",
+        (item.get("dito") or item["nome"], r["transcricao"], r["id"], item.get("valor_falado_centavos"), _iso(_agora()), r.get("origem_em")),
     )
 
 

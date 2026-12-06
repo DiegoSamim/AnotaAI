@@ -91,6 +91,12 @@ def _migrar_pago_em(con: sqlite3.Connection) -> None:
         con.execute("UPDATE pedidos SET pago_em = data_hora WHERE status_pagamento = 'pago'")
 
 
+def _migrar_nao_resolvidos(con: sqlite3.Connection) -> None:
+    colunas = {linha[1] for linha in con.execute("PRAGMA table_info(itens_nao_resolvidos)")}
+    if colunas and "origem_em" not in colunas:
+        con.execute("ALTER TABLE itens_nao_resolvidos ADD COLUMN origem_em TEXT")
+
+
 def _preparar(path: str) -> None:
     """Cria as tabelas e, só se o arquivo for novo, o cardápio de exemplo.
 
@@ -110,6 +116,7 @@ def _preparar(path: str) -> None:
         _migrar(con)
         _migrar_pedidos(con)
         _migrar_pago_em(con)
+        _migrar_nao_resolvidos(con)
         _migrar_produtos(con)
         _migrar_rascunhos(con)
         if novo:

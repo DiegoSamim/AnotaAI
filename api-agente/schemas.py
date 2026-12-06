@@ -185,5 +185,7 @@ class ComandoAudio(BaseModel):
     # None quando o agente está desativado (AGENTE_ATIVO=false), só com a transcrição.
     # Rascunho: o que a API entendeu, esperando a confirmação (nada foi gravado).
     resultado: Rascunho | Resposta | Executado | None = None
+    # Dia (AAAA-MM-DD) quando o áudio pediu o relatório ("resumo do dia"): nada foi interpretado nem gravado.
+    relatorio_dia: str | None = None
     # True quando este áudio já tinha sido recebido (mesma mensagem do Telegram): o n8n não responde de novo.
     duplicado: bool = False

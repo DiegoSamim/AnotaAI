@@ -7,6 +7,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 import catalogo
 import pedidos
+import relatorios
 from db import conexao
 from schemas import FormaPagamento
 from catalogo import normalizar
@@ -127,6 +128,15 @@ async def alterar_produto(id_produto: int, alteracao: AlteracaoProduto):
     if resultado is None:
         raise HTTPException(status_code=404, detail="Produto não encontrado.")
     return resultado
+
+
+@router.get("/relatorios/dia")
+async def relatorio_do_dia(data: str | None = None):
+    """Resumo do dia (padrão: hoje): vendido, pagamento por forma, mais vendidos e o que pede atenção."""
+    dia = relatorios.interpretar_dia(data or "")
+    if dia is None:
+        raise HTTPException(status_code=422, detail="Data inválida. Use AAAA-MM-DD, hoje ou ontem.")
+    return await _consultar(relatorios.relatorio_do_dia, dia)
 
 
 @router.get("/pedidos")
