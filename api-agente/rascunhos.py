@@ -5,6 +5,7 @@ Também: cancelado, expirado e incerto (a reposição pode ter sido enviada, sem
 Todas as funções recebem a conexão do banco (db.conexao) e rodam fora do loop do asyncio.
 """
 import json
+import os
 import secrets
 from datetime import datetime, timedelta, timezone
 
@@ -12,7 +13,14 @@ import pedidos
 from pydantic import ValidationError
 from schemas import Interpretacao
 
-VALIDADE_MINUTOS = 10
+VALIDADE_MINUTOS = 10  # tela: a pessoa está olhando
+
+
+def validade(canal: str) -> timedelta:
+    """Tela: 10 minutos. Telegram: o dono corrige à noite os áudios do dia, então dura RASCUNHO_VALIDADE_HORAS (24)."""
+    if canal == "telegram":
+        return timedelta(hours=float(os.getenv("RASCUNHO_VALIDADE_HORAS", "24")))
+    return timedelta(minutes=VALIDADE_MINUTOS)
 ABERTOS = ("aguardando_intencao", "aguardando_resposta", "aguardando_confirmacao")
 
 
@@ -78,7 +86,8 @@ def por_origem(con, chat_id: str, origem_id: str) -> dict | None:
 
 
 def criar(con, *, canal: str, chat_id: str | None, acao: str, itens: list[dict], duvidas: list[dict],
-          forma_pagamento: str | None, pago: bool, transcricao: str, origem_id: str | None = None) -> dict:
+          forma_pagamento: str | None, pago: bool, transcricao: str, origem_id: str | None = None,
+          origem_em: str | None = None) -> dict:
     # Rascunhos de ontem não servem para nada: limpa ao criar um novo.
     con.execute("DELETE FROM rascunhos WHERE expira_em < ?", (_iso(_agora() - timedelta(days=1)),))
     agora = _agora()
@@ -86,18 +95,30 @@ def criar(con, *, canal: str, chat_id: str | None, acao: str, itens: list[dict],
         "id": secrets.token_hex(4), "canal": canal, "chat_id": str(chat_id) if chat_id is not None else None,
         "estado": "aguardando_resposta", "acao": acao, "itens": itens, "duvidas": duvidas,
         "forma_pagamento": forma_pagamento, "pago": pago, "transcricao": transcricao, "total_centavos": None,
-        "resultado": None, "criado_em": _iso(agora), "expira_em": _iso(agora + timedelta(minutes=VALIDADE_MINUTOS)),
+        "resultado": None, "criado_em": _iso(agora), "expira_em": _iso(agora + validade(canal)), "origem_em": origem_em,
     }
     recalcular(con, r)
     con.execute(
         "INSERT INTO rascunhos (id, canal, chat_id, estado, acao, itens_json, duvidas_json, forma_pagamento, pago,"
-        " transcricao, total_centavos, criado_em, expira_em, origem_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        " transcricao, total_centavos, criado_em, expira_em, origem_id, origem_em) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         (r["id"], canal, r["chat_id"], r["estado"], acao, json.dumps(itens, ensure_ascii=False),
          json.dumps(duvidas, ensure_ascii=False), forma_pagamento, int(pago), transcricao, r["total_centavos"],
-         r["criado_em"], r["expira_em"], str(origem_id) if origem_id is not None else None),
+         r["criado_em"], r["expira_em"], str(origem_id) if origem_id is not None else None, origem_em),
     )
     _gravar_dados(con, r)
     return r
+
+
+def abertos(con, chat_id: str) -> list[dict]:
+    """Rascunhos do Telegram deste chat que ainda esperam a pessoa, na ordem em que foram pedidos."""
+    agora = _iso(_agora())
+    linhas = con.execute(
+        "SELECT * FROM rascunhos WHERE canal = 'telegram' AND chat_id = ? AND expira_em >= ? "
+        "AND estado IN ('aguardando_intencao', 'aguardando_resposta', 'aguardando_confirmacao') "
+        "ORDER BY COALESCE(origem_em, criado_em), criado_em",
+        (str(chat_id), agora),
+    ).fetchall()
+    return [_carregar(l) for l in linhas]
 
 
 def obter(con, id_rascunho: str, chat_id: str | None = None, exigir_aberto: bool = False) -> dict:

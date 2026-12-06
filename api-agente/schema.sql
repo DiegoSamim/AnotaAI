@@ -112,8 +112,34 @@ CREATE TABLE IF NOT EXISTS rascunhos (
     pago            INTEGER NOT NULL DEFAULT 0,
     transcricao     TEXT NOT NULL,
     origem_id       TEXT,  -- id da mensagem do Telegram: o mesmo áudio entregue duas vezes vira um rascunho só
+    origem_em       TEXT,  -- hora em que a pessoa mandou o áudio: é a data do pedido, mesmo confirmado à noite
     total_centavos  INTEGER,
     resultado_json  TEXT,
     criado_em       TEXT NOT NULL,
     expira_em       TEXT NOT NULL
 );
+
+-- Telegram dentro da API. Nada daqui vai para o Supabase (sem gatilhos).
+-- Posição de leitura: o que já foi gravado na fila pode ser confirmado ao Telegram.
+CREATE TABLE IF NOT EXISTS telegram_estado (
+    chave TEXT PRIMARY KEY,
+    valor TEXT
+);
+
+-- Áudios recebidos, na ordem em que serão processados (um por vez, pela hora em que foram enviados).
+CREATE TABLE IF NOT EXISTS fila_audios (
+    id          INTEGER PRIMARY KEY,
+    update_id   INTEGER NOT NULL UNIQUE,
+    chat_id     TEXT NOT NULL,
+    message_id  INTEGER NOT NULL,
+    file_id     TEXT NOT NULL,
+    enviado_em  TEXT NOT NULL,
+    estado      TEXT NOT NULL DEFAULT 'pendente' CHECK (estado IN ('pendente', 'processando', 'pronto', 'erro')),
+    rascunho_id TEXT,
+    erro        TEXT,
+    tentativas  INTEGER NOT NULL DEFAULT 0,
+    criado_em   TEXT NOT NULL,
+    UNIQUE (chat_id, message_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_fila_audios_estado ON fila_audios (estado, enviado_em);

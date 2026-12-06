@@ -1,0 +1,194 @@
+"""Textos e botões das mensagens do bot. Funções puras: recebem dicionários e devolvem texto ou teclado.
+
+callback_data (limite do Telegram: 64 bytes):
+    c:<id>                    confirmar o rascunho
+    x:<id>                    cancelar o rascunho
+    r:<id>:<indice>:<produto> responder uma dúvida de item (produto 0 = tirar o item)
+    i:<id>:p | i:<id>:r       definir a ação: pedido ou reposição/compra
+    t:<fila_id>               tentar de novo um áudio que falhou
+    a:lote                    confirmar todos os rascunhos sem dúvida
+    p:lote                    mostrar os que ainda esperam
+"""
+import os
+from datetime import datetime
+from zoneinfo import ZoneInfo
+
+AJUDA = (
+    "Mande um áudio com o pedido ou com a lista de reposição/compra. "
+    "Se quiser, comece dizendo “Pedido” ou “Reposição”. Use /pendentes para ver o que ainda espera você."
+)
+
+
+def fuso() -> ZoneInfo:
+    return ZoneInfo(os.getenv("FUSO_HORARIO", "America/Sao_Paulo"))
+
+
+def hora_local(iso: str) -> str:
+    """'2026-12-03T17:32:00+00:00' -> '14:32' no fuso da lanchonete."""
+    return datetime.fromisoformat(iso).astimezone(fuso()).strftime("%H:%M")
+
+
+def brl(centavos: int) -> str:
+    inteiro, resto = divmod(int(centavos), 100)
+    return f"R$ {inteiro:,}".replace(",", ".") + f",{resto:02d}"
+
+
+def pagamento_texto(r: dict) -> str:
+    if r.get("pago") or r.get("status_pagamento") == "pago":
+        forma = r.get("forma_pagamento")
+        return f"pago no {forma}" if forma else "pago"
+    return "pagamento pendente"
+
+
+def _quantidade(item: dict) -> str:
+    q = item.get("quantidade")
+    if q is None:
+        return ""
+    return f"{int(q) if float(q).is_integer() else q}"
+
+
+def linha_item(item: dict, pedido: bool) -> str:
+    if pedido:
+        preco = f" — {brl(item['valor_total_centavos'])}" if item.get("valor_total_centavos") is not None else ""
+        return f"• {_quantidade(item)}x {item['nome']}{preco}"
+    unidade = f" {item['unidade']}" if item.get("unidade") else ""
+    qtd = f": {_quantidade(item)}{unidade}" if item.get("quantidade") is not None else ""
+    return f"• {item['nome']}{qtd}"
+
+
+def _lista_generica(itens: list[dict]) -> str:
+    return "\n".join(f"• {_quantidade(i) + 'x ' if i.get('quantidade') is not None else ''}{i['nome']}" for i in itens)
+
+
+def texto_rascunho(r: dict, cabecalho: str | None = None) -> str:
+    pedido = r["acao"] == "registrar_pedido"
+    if r["estado"] == "aguardando_intencao":
+        corpo = (f"Não ficou claro se isso é um pedido ou uma reposição/compra.\n\nEntendi:\n"
+                 f"{_lista_generica(r['itens'])}\n\nO que é?")
+    elif r["estado"] == "aguardando_resposta":
+        duvida = r["duvidas"][0]
+        plural = f" ({len(r['duvidas'])} dúvidas)" if len(r["duvidas"]) > 1 else ""
+        corpo = f"Preciso de uma ajuda{plural}:\n\n{duvida['pergunta']}"
+        entendidos = [i for k, i in enumerate(r["itens"]) if not any(d["indice"] == k for d in r["duvidas"])]
+        if entendidos:
+            corpo += "\n\nJá entendi:\n" + "\n".join(linha_item(i, pedido) for i in entendidos)
+    else:
+        verbo = "salvar" if pedido else "enviar"
+        corpo = f"{'Pedido' if pedido else 'Reposição'} — confira antes de {verbo}:\n\n"
+        corpo += "\n".join(linha_item(i, pedido) for i in r["itens"])
+        if pedido:
+            corpo += f"\n\nTotal: {brl(r['total_centavos'])} ({pagamento_texto(r)})"
+    if r.get("aviso"):
+        corpo = f"⚠️ {r['aviso']}\n\n{corpo}"
+    if cabecalho:
+        corpo = f"{cabecalho}\n\n{corpo}"
+    return f"{corpo}\n\nOuvi: “{r['transcricao']}”"
+
+
+def teclado_rascunho(r: dict) -> list[list[dict]]:
+    id_ = r["id"]
+    if r["estado"] == "aguardando_intencao":
+        return [
+            [{"text": "🧾 Pedido", "callback_data": f"i:{id_}:p"}, {"text": "📦 Reposição / Compra", "callback_data": f"i:{id_}:r"}],
+            [{"text": "❌ Cancelar", "callback_data": f"x:{id_}"}],
+        ]
+    if r["estado"] == "aguardando_resposta":
+        duvida = r["duvidas"][0]
+        linhas = [[{
+            "text": f"{o['rotulo']} — {brl(o['valor_centavos'])}" if o.get("valor_centavos") is not None else o["rotulo"],
+            "callback_data": f"r:{id_}:{duvida['indice']}:{o['id_produto']}",
+        }] for o in duvida["opcoes"]]
+        linhas.append([{"text": "🗑 Tirar este item", "callback_data": f"r:{id_}:{duvida['indice']}:0"},
+                       {"text": "❌ Cancelar", "callback_data": f"x:{id_}"}])
+        return linhas
+    return [[{"text": "✅ Confirmar", "callback_data": f"c:{id_}"}, {"text": "❌ Cancelar", "callback_data": f"x:{id_}"}]]
+
+
+def texto_executado(e: dict) -> str:
+    if e["acao"] == "registrar_pedido":
+        linhas = "\n".join(f"• {l['quantidade']}x {l['nome']} — {brl(l['valor_total_centavos'])}" for l in e["linhas"])
+        return (f"✅ Pedido registrado\n\n{linhas}\n\nTotal: {brl(e['total_centavos'])} ({pagamento_texto(e)})\n"
+                f"Referência: {e['referencia']}")
+    return "✅ Lista de reposição enviada\n\n" + "\n".join(linha_item(i, False) for i in e["itens"])
+
+
+def atualizacao_do_clique(modelo: dict | None, erro: tuple[int, object] | None = None) -> dict:
+    """O que fazer na mensagem depois de um clique: toast, se edita, texto e teclado.
+
+    modelo: Rascunho ou Executado (model_dump) devolvido pela API. erro: (status, detail) de uma HTTPException.
+    """
+    saida = {"toast": "", "alerta": False, "editar": False, "texto": "", "teclado": []}
+    if erro is not None:
+        status, detail = erro
+        mensagem = detail if isinstance(detail, str) else (detail or {}).get("message") or "Não consegui agora. Tente de novo."
+        if status == 410:
+            saida.update(editar=True, texto=f"⌛ {mensagem}", toast="Pedido expirado")
+        elif status in (502, 504) and isinstance(detail, dict) and detail.get("comando_id"):
+            saida.update(editar=True, texto=f"⚠️ {mensagem} Referência: {detail['comando_id']}. Confira antes de repetir.")
+        else:
+            saida.update(toast=mensagem, alerta=True)
+    elif modelo.get("status") == "executado":
+        saida.update(editar=True, texto=texto_executado(modelo), toast="Confirmado!")
+    elif modelo.get("estado") == "cancelado":
+        saida.update(editar=True, texto="❌ Cancelado. Nada foi registrado.")
+    else:
+        saida.update(editar=True, texto=texto_rascunho(modelo), teclado=teclado_rascunho(modelo))
+    return saida
+
+
+# ---- fila do dia ----
+
+def cabecalho_da_fila(enviado_em: str, posicao: int, total: int) -> str:
+    return f"🕐 Áudio das {hora_local(enviado_em)} ({posicao} de {total})"
+
+
+def texto_inicio_da_fila(total: int, primeiro: str, ultimo: str) -> str:
+    if total == 1:
+        return f"📥 Encontrei 1 áudio das {hora_local(primeiro)}. Vou processar."
+    return (f"📥 Encontrei {total} áudios (das {hora_local(primeiro)} às {hora_local(ultimo)}). "
+            "Vou processar um por um, na ordem.")
+
+
+def texto_fim_da_fila(sem_duvida: int, com_duvida: int, com_erro: int = 0) -> str:
+    partes = [f"✅ Fila concluída: {sem_duvida} sem dúvida"]
+    partes.append(f"{com_duvida} {'precisa' if com_duvida == 1 else 'precisam'} de você")
+    if com_erro:
+        partes.append(f"{com_erro} com erro")
+    return ", ".join(partes) + "."
+
+
+def teclado_fim_da_fila(sem_duvida: int, com_duvida: int) -> list[list[dict]]:
+    linhas = []
+    if sem_duvida:
+        linhas.append([{"text": f"✅ Confirmar os {sem_duvida} sem dúvida", "callback_data": "a:lote"}])
+    if com_duvida:
+        linhas.append([{"text": f"🔎 Mostrar os {com_duvida} pendentes", "callback_data": "p:lote"}])
+    return linhas
+
+
+def texto_erro_do_audio(enviado_em: str, motivo: str) -> str:
+    return f"⚠️ Não consegui processar o áudio das {hora_local(enviado_em)}: {motivo}"
+
+
+def teclado_erro_do_audio(fila_id: int) -> list[list[dict]]:
+    return [[{"text": "🔁 Tentar de novo", "callback_data": f"t:{fila_id}"}]]
+
+
+def interpretar_callback(data: str) -> dict | None:
+    """'r:ab12cd34:1:41' -> {'tipo': 'r', 'id': 'ab12cd34', 'indice': 1, 'produto': 41}. Inválido: None."""
+    partes = data.split(":")
+    try:
+        tipo = partes[0]
+        if tipo in ("c", "x") and len(partes) == 2:
+            return {"tipo": tipo, "id": partes[1]}
+        if tipo == "r" and len(partes) == 4:
+            return {"tipo": "r", "id": partes[1], "indice": int(partes[2]), "produto": int(partes[3])}
+        if tipo == "i" and len(partes) == 3 and partes[2] in ("p", "r"):
+            return {"tipo": "i", "id": partes[1], "acao": "registrar_pedido" if partes[2] == "p" else "enviar_reposicao"}
+        if tipo == "t" and len(partes) == 2:
+            return {"tipo": "t", "fila_id": int(partes[1])}
+        if tipo in ("a", "p") and partes[1:] == ["lote"]:
+            return {"tipo": tipo}
+    except ValueError:
+        pass
+    return None

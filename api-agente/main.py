@@ -20,6 +20,7 @@ import intencao
 import pedidos
 import rascunhos
 import sync
+import telegram
 from catalogo import catalogo_para_prompt, vocabulario_para_whisper
 from db import conexao
 from rotas import router
@@ -42,7 +43,19 @@ async def ciclo_de_vida(_app):
     else:
         await asyncio.to_thread(sync.descartar_fila)
         logger.info("[SYNC] desligado: defina SUPABASE_URL e SUPABASE_SECRET_KEY para copiar o banco ao Supabase")
+    bot = telegram.criar_servico(telegram.Servicos(
+        processar_audio_bytes=processar_audio_bytes, confirmar=confirmar_rascunho, responder=responder_duvida,
+        intencao=definir_intencao, cancelar=cancelar_rascunho,
+    ))
+    telegram.registrar_servico(bot)
+    if bot:
+        await bot.iniciar()
+    else:
+        logger.info("[TELEGRAM] desligado: defina TELEGRAM_BOT_TOKEN (e TELEGRAM_MODO=api) para o bot rodar dentro da API")
     yield
+    if bot:
+        await bot.parar()
+    telegram.registrar_servico(None)
     if tarefa:
         tarefa.cancel()
         with contextlib.suppress(asyncio.CancelledError):
@@ -52,6 +65,7 @@ async def ciclo_de_vida(_app):
 app = FastAPI(title="AnotaAI", version="0.3.0", lifespan=ciclo_de_vida)
 app.include_router(router)
 app.include_router(sync.router)
+app.include_router(telegram.router)
 
 
 def _catalogo_texto(so_vendaveis: bool = False) -> str:
@@ -223,10 +237,16 @@ async def comando_por_audio(
 async def _processar_audio(audio: UploadFile, chat_id: str | None, canal: str, origem_id: str | None) -> ComandoAudio:
     limite = int(os.getenv("MAX_AUDIO_BYTES", 10 * 1024 * 1024))
     conteudo = await audio.read(limite + 1)
-    logger.info(
-        "[AUDIO] recebido: arquivo=%r tipo=%s tamanho=%d bytes",
-        audio.filename, audio.content_type, len(conteudo),
-    )
+    return await processar_audio_bytes(conteudo, audio.filename, audio.content_type, chat_id, canal, origem_id)
+
+
+async def processar_audio_bytes(
+    conteudo: bytes, nome: str | None, tipo: str | None, chat_id: str | None, canal: str,
+    origem_id: str | None, origem_em: str | None = None,
+) -> ComandoAudio:
+    """Áudio em bytes -> transcrição -> rascunho. Serve à rota HTTP e à fila do Telegram."""
+    limite = int(os.getenv("MAX_AUDIO_BYTES", 10 * 1024 * 1024))
+    logger.info("[AUDIO] recebido: arquivo=%r tipo=%s tamanho=%d bytes", nome, tipo, len(conteudo))
     if len(conteudo) > limite:
         logger.warning("[AUDIO] recusado: maior que o limite de %d bytes", limite)
         raise HTTPException(status_code=413, detail="O áudio é grande demais. Envie um áudio mais curto.")
@@ -256,7 +276,7 @@ async def _processar_audio(audio: UploadFile, chat_id: str | None, canal: str, o
         return ComandoAudio(transcricao=texto, resultado=None)
 
     logger.info("[AGENTE] enviando o texto ao Gemini")
-    resultado = await criar_rascunho(texto, "telegram" if canal == "telegram" else "web", chat_id, origem_id)
+    resultado = await criar_rascunho(texto, "telegram" if canal == "telegram" else "web", chat_id, origem_id, origem_em)
     logger.info("[AGENTE] resultado: %s", _resumo_do_log(resultado))
     return ComandoAudio(transcricao=texto, resultado=resultado)
 
@@ -266,10 +286,12 @@ async def executar_interpretacao(execucao: Execucao):
     return await executar_acao(execucao, execucao.transcricao)
 
 
-async def executar_acao(interpretacao: Interpretacao, transcricao: str | None = None) -> Executado:
+async def executar_acao(
+    interpretacao: Interpretacao, transcricao: str | None = None, data_hora: str | None = None,
+) -> Executado:
     """Pedido: grava no banco da API. Reposição: o n8n envia o e-mail."""
     if interpretacao.acao == "registrar_pedido":
-        return await gravar_pedido(interpretacao, transcricao)
+        return await gravar_pedido(interpretacao, transcricao, data_hora)
     try:
         interpretacao = await asyncio.to_thread(_conciliar, interpretacao)
     except sqlite3.Error as exc:
@@ -277,17 +299,17 @@ async def executar_acao(interpretacao: Interpretacao, transcricao: str | None = 
     return await enviar_ao_n8n(interpretacao)
 
 
-def _gravar(interpretacao: Interpretacao, id_pedido: str, transcricao: str | None):
+def _gravar(interpretacao: Interpretacao, id_pedido: str, transcricao: str | None, data_hora: str | None = None):
     with conexao() as con:
         conciliada = pedidos.conciliar(con, interpretacao)
-        linhas, status = pedidos.registrar(con, id_pedido, conciliada, transcricao)
+        linhas, status = pedidos.registrar(con, id_pedido, conciliada, transcricao, data_hora)
     return conciliada, linhas, status
 
 
-async def gravar_pedido(interpretacao: Interpretacao, transcricao: str | None) -> Executado:
+async def gravar_pedido(interpretacao: Interpretacao, transcricao: str | None, data_hora: str | None = None) -> Executado:
     id_pedido = str(uuid4())
     try:
-        conciliada, linhas, status = await asyncio.to_thread(_gravar, interpretacao, id_pedido, transcricao)
+        conciliada, linhas, status = await asyncio.to_thread(_gravar, interpretacao, id_pedido, transcricao, data_hora)
     except pedidos.ItemDesconhecido as erro:
         raise HTTPException(status_code=422, detail=erro.pergunta())
     except sqlite3.Error as exc:
@@ -379,6 +401,7 @@ def _conciliar_para_rascunho(interpretacao: Interpretacao):
 
 async def criar_rascunho(
     transcricao: str, canal: str = "web", chat_id: str | None = None, origem_id: str | None = None,
+    origem_em: str | None = None,
 ) -> Rascunho | Resposta:
     """Texto -> intenção -> Gemini -> conferência no catálogo -> rascunho. Não grava pedido."""
     acao_forcada, texto = intencao.detectar(transcricao)
@@ -400,7 +423,7 @@ async def criar_rascunho(
             r = await _rascunho_db(
                 rascunhos.criar, canal=canal, chat_id=chat_id, acao="indefinida", itens=itens, duvidas=[],
                 forma_pagamento=interpretacao.forma_pagamento, pago=interpretacao.pago, transcricao=transcricao,
-                origem_id=origem_id,
+                origem_id=origem_id, origem_em=origem_em,
             )
             return _para_modelo(r)
     if acao_forcada and interpretacao.acao != acao_forcada:
@@ -420,7 +443,7 @@ async def criar_rascunho(
     r = await _rascunho_db(
         rascunhos.criar, canal=canal, chat_id=chat_id, acao=interpretacao.acao, itens=itens, duvidas=duvidas,
         forma_pagamento=interpretacao.forma_pagamento, pago=interpretacao.pago, transcricao=transcricao,
-        origem_id=origem_id,
+        origem_id=origem_id, origem_em=origem_em,
     )
     return _para_modelo(r)
 
@@ -472,7 +495,7 @@ async def confirmar_rascunho(id_rascunho: str, corpo: DonoDoRascunho = DonoDoRas
     pedido = r["acao"] == "registrar_pedido"
     try:
         interpretacao = _interpretacao_do_rascunho(r)
-        executado = await executar_acao(interpretacao, r["transcricao"])
+        executado = await executar_acao(interpretacao, r["transcricao"], r.get("origem_em"))
     except Exception as exc:
         # Pedido que não gravou pode ser confirmado de novo. Reposição sem confirmação do n8n pode já ter saído.
         incerta = not pedido

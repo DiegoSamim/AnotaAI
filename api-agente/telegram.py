@@ -1,0 +1,537 @@
+"""Telegram dentro da API: recolhe os áudios do dia, processa em fila e responde aos botões na hora.
+
+Dois laços independentes:
+
+- Receptor: consulta o Telegram sem pausa (getUpdates em consulta longa). Ao ligar o servidor, o Telegram entrega
+  tudo o que o bot não viu (guarda por até 24 h). Cada áudio vai para a fila durável (fila_audios) ANTES de
+  a leitura ser confirmada, então nada se perde se a API cair. Cliques nos botões são atendidos aqui mesmo,
+  sem esperar a transcrição de outro áudio.
+- Processador: tira da fila um áudio por vez, na ordem em que foram enviados, transcreve, interpreta e responde
+  com o resumo e os botões (o Whisper usa a CPU toda, então não adianta paralelizar).
+
+Só um programa pode consultar o mesmo bot. O workflow antigo do n8n precisa estar despublicado.
+"""
+import asyncio
+import logging
+import os
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from typing import Any, Awaitable, Callable
+
+import httpx
+from fastapi import APIRouter, HTTPException
+
+import rascunhos
+import telegram_ui as ui
+from db import conexao
+from schemas import DonoDoRascunho, EscolhaDeIntencao, RespostaDuvida
+
+logger = logging.getLogger(__name__)
+router = APIRouter()
+
+# Com poucos áudios na fila (uso ao vivo) não há aviso de início nem de fim, nem "3 de 25" nas mensagens.
+LIMITE_PARA_AVISAR = 3
+RESPOSTA_RAPIDA = 1.5  # segundos: depois disso o clique é respondido mesmo que a ação ainda não tenha acabado
+PAUSA_LIMITE_DO_GEMINI = 60.0
+PAUSA_409 = 30.0  # outro programa está consultando o mesmo bot
+_servico: "ServicoTelegram | None" = None
+
+
+class ErroTelegram(Exception):
+    def __init__(self, codigo: int, descricao: str, retry_depois: float | None = None):
+        self.codigo, self.descricao, self.retry_depois = codigo, descricao, retry_depois
+        super().__init__(f"{codigo}: {descricao}")
+
+
+@dataclass
+class Servicos:
+    """As operações da API que o bot usa. São passadas pelo main.py (e trocadas por falsas nos testes)."""
+    processar_audio_bytes: Callable[..., Awaitable[Any]]
+    confirmar: Callable[..., Awaitable[Any]]
+    responder: Callable[..., Awaitable[Any]]
+    intencao: Callable[..., Awaitable[Any]]
+    cancelar: Callable[..., Awaitable[Any]]
+
+
+@dataclass
+class Lote:
+    """Os áudios que chegaram juntos (por exemplo, o dia inteiro) e como a fila deles está andando."""
+    total: int = 0
+    feitos: int = 0
+    sem_duvida: int = 0
+    com_duvida: int = 0
+    erros: int = 0
+    primeiro: str | None = None
+    ultimo: str | None = None
+    anunciado: bool = False
+
+
+def _db(funcao, *args):
+    with conexao() as con:
+        return funcao(con, *args)
+
+
+def _agora() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+# ---- fila e estado no banco (funções síncronas, chamadas com asyncio.to_thread) ----
+
+def ler_offset(con) -> int | None:
+    linha = con.execute("SELECT valor FROM telegram_estado WHERE chave = 'offset'").fetchone()
+    return int(linha[0]) if linha else None
+
+
+def gravar_offset(con, offset: int) -> None:
+    con.execute("INSERT INTO telegram_estado (chave, valor) VALUES ('offset', ?) ON CONFLICT(chave) DO UPDATE SET valor = excluded.valor", (str(offset),))
+
+
+def enfileirar(con, update_id: int, chat_id: str, message_id: int, file_id: str, enviado_em: str) -> bool:
+    """False se este áudio já estava na fila (a mesma mensagem entregue duas vezes)."""
+    cursor = con.execute(
+        "INSERT OR IGNORE INTO fila_audios (update_id, chat_id, message_id, file_id, enviado_em, criado_em) VALUES (?, ?, ?, ?, ?, ?)",
+        (update_id, str(chat_id), message_id, file_id, enviado_em, _agora()),
+    )
+    return cursor.rowcount == 1
+
+
+def reabrir_interrompidos(con) -> int:
+    return con.execute("UPDATE fila_audios SET estado = 'pendente' WHERE estado = 'processando'").rowcount
+
+
+def pegar_proximo(con) -> dict | None:
+    linha = con.execute("SELECT * FROM fila_audios WHERE estado = 'pendente' ORDER BY enviado_em, id LIMIT 1").fetchone()
+    if not linha:
+        return None
+    con.execute("UPDATE fila_audios SET estado = 'processando', tentativas = tentativas + 1 WHERE id = ?", (linha["id"],))
+    return dict(linha)
+
+
+def marcar(con, fila_id: int, estado: str, rascunho_id: str | None = None, erro: str | None = None) -> None:
+    con.execute("UPDATE fila_audios SET estado = ?, rascunho_id = COALESCE(?, rascunho_id), erro = ? WHERE id = ?", (estado, rascunho_id, erro, fila_id))
+
+
+def pendentes_por_chat(con) -> list[dict]:
+    return [dict(l) for l in con.execute(
+        "SELECT chat_id, COUNT(*) AS total, MIN(enviado_em) AS primeiro, MAX(enviado_em) AS ultimo "
+        "FROM fila_audios WHERE estado = 'pendente' GROUP BY chat_id"
+    )]
+
+
+def contar_por_estado(con) -> dict:
+    return {l["estado"]: l["n"] for l in con.execute("SELECT estado, COUNT(*) AS n FROM fila_audios GROUP BY estado")}
+
+
+def obter_item(con, fila_id: int) -> dict | None:
+    linha = con.execute("SELECT * FROM fila_audios WHERE id = ?", (fila_id,)).fetchone()
+    return dict(linha) if linha else None
+
+
+def reenfileirar(con, fila_id: int) -> bool:
+    return con.execute("UPDATE fila_audios SET estado = 'pendente', erro = NULL WHERE id = ? AND estado = 'erro'", (fila_id,)).rowcount == 1
+
+
+class ServicoTelegram:
+    def __init__(self, token: str, chats_permitidos: set[str], servicos: Servicos, *, espera: int = 50,
+                 transporte: httpx.AsyncBaseTransport | None = None, url_base: str = "https://api.telegram.org"):
+        self.chats = {str(c) for c in chats_permitidos}
+        self.servicos = servicos
+        self.espera = espera
+        self.url_base = url_base.rstrip("/")
+        self.token = token
+        self.http = httpx.AsyncClient(timeout=httpx.Timeout(espera + 20.0), transport=transporte)
+        self.lotes: dict[str, Lote] = {}
+        self._acordar = asyncio.Event()
+        self._tarefas: list[asyncio.Task] = []
+        self._cliques: set[asyncio.Task] = set()
+        self.processando: dict | None = None
+
+    # ---- ciclo de vida ----
+
+    async def iniciar(self) -> None:
+        reabertos = await asyncio.to_thread(_db, reabrir_interrompidos)
+        if reabertos:
+            logger.info("[TELEGRAM] %d áudio(s) que estavam sendo processados voltam para a fila", reabertos)
+        for grupo in await asyncio.to_thread(_db, pendentes_por_chat):
+            self.lotes[grupo["chat_id"]] = Lote(total=grupo["total"], primeiro=grupo["primeiro"], ultimo=grupo["ultimo"])
+        if self.lotes:
+            self._acordar.set()
+        self._tarefas = [asyncio.create_task(self.receber(), name="telegram-receptor"),
+                         asyncio.create_task(self.processar(), name="telegram-processador")]
+        logger.info("[TELEGRAM] ligado: consultando o bot sem pausa; chats liberados: %s", sorted(self.chats) or "nenhum")
+        for chat in list(self.lotes):
+            await self._anunciar_inicio(chat)
+
+    async def parar(self) -> None:
+        for tarefa in [*self._tarefas, *self._cliques]:
+            tarefa.cancel()
+        for tarefa in [*self._tarefas, *self._cliques]:
+            try:
+                await tarefa
+            except (asyncio.CancelledError, Exception):
+                pass
+        await self.http.aclose()
+
+    # ---- API do Telegram ----
+
+    async def _api(self, metodo: str, **params) -> Any:
+        for tentativa in (1, 2):
+            resposta = await self.http.post(f"{self.url_base}/bot{self.token}/{metodo}", json=params)
+            try:
+                dados = resposta.json()
+            except ValueError:
+                raise ErroTelegram(resposta.status_code, "resposta inválida")
+            if dados.get("ok"):
+                return dados["result"]
+            retry = (dados.get("parameters") or {}).get("retry_after")
+            if dados.get("error_code") == 429 and retry and tentativa == 1:
+                await asyncio.sleep(float(retry))
+                continue
+            raise ErroTelegram(dados.get("error_code", resposta.status_code), dados.get("description", ""), retry)
+
+    async def _baixar(self, file_id: str) -> bytes:
+        arquivo = await self._api("getFile", file_id=file_id)
+        resposta = await self.http.get(f"{self.url_base}/file/bot{self.token}/{arquivo['file_path']}")
+        resposta.raise_for_status()
+        return resposta.content
+
+    async def enviar(self, chat_id, texto: str, teclado: list | None = None, responder_a: int | None = None) -> dict | None:
+        params: dict[str, Any] = {"chat_id": chat_id, "text": texto}
+        if teclado:
+            params["reply_markup"] = {"inline_keyboard": teclado}
+        if responder_a:
+            params.update(reply_to_message_id=responder_a, allow_sending_without_reply=True)
+        try:
+            return await self._api("sendMessage", **params)
+        except (ErroTelegram, httpx.HTTPError) as exc:
+            logger.warning("[TELEGRAM] não consegui enviar a mensagem: %s", exc)
+            return None
+
+    async def _editar(self, chat_id, message_id: int, texto: str, teclado: list) -> None:
+        try:
+            await self._api("editMessageText", chat_id=chat_id, message_id=message_id, text=texto,
+                            reply_markup={"inline_keyboard": teclado})
+        except ErroTelegram as exc:
+            if "not modified" not in exc.descricao:  # o mesmo texto de novo não é erro
+                logger.warning("[TELEGRAM] não consegui editar a mensagem: %s", exc)
+        except httpx.HTTPError as exc:
+            logger.warning("[TELEGRAM] não consegui editar a mensagem: %s", exc)
+
+    async def _responder_clique(self, callback_id: str, texto: str = "", alerta: bool = False) -> None:
+        try:
+            await self._api("answerCallbackQuery", callback_query_id=callback_id, **({"text": texto, "show_alert": alerta} if texto else {}))
+        except (ErroTelegram, httpx.HTTPError) as exc:
+            logger.info("[TELEGRAM] clique não respondido (já velho?): %s", exc)
+
+    # ---- receptor ----
+
+    async def receber(self) -> None:
+        offset = await asyncio.to_thread(_db, ler_offset)
+        espera_erro = 2.0
+        while True:
+            try:
+                params: dict[str, Any] = {"timeout": self.espera, "allowed_updates": ["message", "callback_query"]}
+                if offset is not None:
+                    params["offset"] = offset
+                atualizacoes = await self._api("getUpdates", **params)
+                espera_erro = 2.0
+            except ErroTelegram as exc:
+                if exc.codigo == 401:
+                    logger.error("[TELEGRAM] token recusado (401). Confira TELEGRAM_BOT_TOKEN. Parando.")
+                    return
+                if exc.codigo == 409:
+                    logger.warning("[TELEGRAM] outro programa está consultando este bot (409). O workflow do n8n precisa estar "
+                                   "despublicado. Tentando de novo em %.0f s.", PAUSA_409)
+                    await asyncio.sleep(PAUSA_409)
+                else:
+                    logger.warning("[TELEGRAM] erro do Telegram: %s", exc)
+                    await asyncio.sleep(espera_erro)
+                    espera_erro = min(espera_erro * 2, 60)
+                continue
+            except httpx.HTTPError as exc:
+                logger.warning("[TELEGRAM] sem conexão com o Telegram (%s). Tentando de novo em %.0f s.", type(exc).__name__, espera_erro)
+                await asyncio.sleep(espera_erro)
+                espera_erro = min(espera_erro * 2, 60)
+                continue
+            if not atualizacoes:
+                continue
+            novos: set[str] = set()
+            for u in atualizacoes:
+                try:
+                    chat = await self._tratar(u)
+                    if chat:
+                        novos.add(chat)
+                except Exception:
+                    logger.exception("[TELEGRAM] falha ao tratar a atualização %s", u.get("update_id"))
+            offset = max(u["update_id"] for u in atualizacoes) + 1
+            await asyncio.to_thread(_db, gravar_offset, offset)  # só depois de os áudios estarem na fila
+            if novos:
+                self._acordar.set()
+                for chat in novos:
+                    await self._anunciar_inicio(chat)
+
+    async def _tratar(self, u: dict) -> str | None:
+        """Trata uma atualização. Devolve o chat quando entrou um áudio na fila."""
+        if "callback_query" in u:
+            tarefa = asyncio.create_task(self._clique(u["callback_query"]))
+            self._cliques.add(tarefa)
+            tarefa.add_done_callback(self._cliques.discard)
+            return None
+        m = u.get("message")
+        if not m:
+            return None
+        chat = str(m["chat"]["id"])
+        if chat not in self.chats:
+            await self.enviar(chat, f"Este bot é de uso restrito. Para liberar este chat, adicione {chat} em TELEGRAM_CHAT_IDS.", responder_a=m["message_id"])
+            return None
+        arquivo = m.get("voice") or m.get("audio")
+        if not arquivo:
+            texto = (m.get("text") or "").strip().lower()
+            if texto.startswith("/pendentes"):
+                await self._mostrar_pendentes(chat, so_com_duvida=False)
+            else:
+                await self.enviar(chat, ui.AJUDA, responder_a=m["message_id"])
+            return None
+        enviado_em = datetime.fromtimestamp(m["date"], tz=timezone.utc).isoformat(timespec="seconds")
+        novo = await asyncio.to_thread(_db, lambda con: enfileirar(con, u["update_id"], chat, m["message_id"], arquivo["file_id"], enviado_em))
+        if not novo:
+            logger.info("[TELEGRAM] áudio repetido (mensagem %s), ignorado", m["message_id"])
+            return None
+        lote = self.lotes.setdefault(chat, Lote(primeiro=enviado_em))
+        lote.total += 1
+        lote.primeiro = min(lote.primeiro or enviado_em, enviado_em)
+        lote.ultimo = max(lote.ultimo or enviado_em, enviado_em)
+        logger.info("[TELEGRAM] áudio na fila: mensagem %s de %s (%d no lote)", m["message_id"], ui.hora_local(enviado_em), lote.total)
+        return chat
+
+    async def _anunciar_inicio(self, chat: str) -> None:
+        lote = self.lotes.get(chat)
+        if lote and not lote.anunciado and lote.total >= LIMITE_PARA_AVISAR:
+            lote.anunciado = True
+            await self.enviar(chat, ui.texto_inicio_da_fila(lote.total, lote.primeiro, lote.ultimo))
+
+    # ---- processador ----
+
+    async def processar(self) -> None:
+        while True:
+            item = await asyncio.to_thread(_db, pegar_proximo)
+            if not item:
+                await self._concluir_lotes()
+                self._acordar.clear()
+                if not await asyncio.to_thread(_db, pendentes_por_chat):
+                    await self._acordar.wait()
+                continue
+            self.processando = item
+            try:
+                await self._processar_um(item)
+            except asyncio.CancelledError:
+                await asyncio.to_thread(_db, lambda con: con.execute("UPDATE fila_audios SET estado = 'pendente' WHERE id = ? AND estado = 'processando'", (item["id"],)))
+                raise
+            except Exception as exc:
+                logger.exception("[TELEGRAM] falha inesperada no áudio %s", item["id"])
+                await self._falhar(item, f"erro inesperado ({type(exc).__name__})", com_nova_tentativa=True)
+            finally:
+                self.processando = None
+
+    def _cabecalho(self, item: dict) -> str | None:
+        lote = self.lotes.get(item["chat_id"])
+        if lote and lote.total >= LIMITE_PARA_AVISAR:
+            return ui.cabecalho_da_fila(item["enviado_em"], lote.feitos + 1, lote.total)
+        return None
+
+    async def _processar_um(self, item: dict) -> None:
+        chat, mensagem = item["chat_id"], item["message_id"]
+        lote = self.lotes.setdefault(chat, Lote(total=1, primeiro=item["enviado_em"], ultimo=item["enviado_em"]))
+        logger.info("[TELEGRAM] processando a mensagem %s (%s)", mensagem, ui.hora_local(item["enviado_em"]))
+        try:
+            await self._api("sendChatAction", chat_id=chat, action="typing")
+        except (ErroTelegram, httpx.HTTPError):
+            pass
+        try:
+            conteudo = await self._baixar(item["file_id"])
+        except (ErroTelegram, httpx.HTTPError) as exc:
+            await self._falhar(item, "não consegui baixar o áudio do Telegram", com_nova_tentativa=True)
+            logger.warning("[TELEGRAM] download falhou: %s", exc)
+            return
+        try:
+            resposta = await self.servicos.processar_audio_bytes(
+                conteudo, "audio.oga", "audio/ogg", chat, "telegram", str(mensagem), item["enviado_em"])
+        except HTTPException as erro:
+            detalhe = erro.detail if isinstance(erro.detail, str) else "falha ao processar"
+            if erro.status_code == 429:
+                logger.warning("[TELEGRAM] limite do Gemini atingido: pausa de %.0f s e o áudio volta para a fila", PAUSA_LIMITE_DO_GEMINI)
+                await asyncio.to_thread(_db, lambda con: con.execute("UPDATE fila_audios SET estado = 'pendente', tentativas = tentativas - 1 WHERE id = ?", (item["id"],)))
+                await asyncio.sleep(PAUSA_LIMITE_DO_GEMINI)
+                return
+            await self._falhar(item, detalhe, com_nova_tentativa=erro.status_code >= 500)
+            return
+        resultado = resposta.resultado
+        cabecalho = self._cabecalho(item)
+        if resultado is None:
+            texto = f"Áudio recebido e transcrito (agente desativado, nada foi registrado).\n\nOuvi: “{resposta.transcricao}”"
+            await self.enviar(chat, f"{cabecalho}\n\n{texto}" if cabecalho else texto, responder_a=mensagem)
+        elif resultado.status == "rascunho":
+            r = resultado.model_dump()
+            await self.enviar(chat, ui.texto_rascunho(r, cabecalho), ui.teclado_rascunho(r), responder_a=mensagem)
+            if r["estado"] == "aguardando_confirmacao":
+                lote.sem_duvida += 1
+            else:
+                lote.com_duvida += 1
+        else:  # a IA não entendeu o que fazer: nada foi guardado
+            texto = f"{resultado.pergunta}\n\nNada foi registrado. Envie o áudio de novo.\n\nOuvi: “{resposta.transcricao}”"
+            await self.enviar(chat, f"{cabecalho}\n\n{texto}" if cabecalho else texto, responder_a=mensagem)
+            lote.erros += 1
+        rascunho_id = resultado.id if resultado is not None and resultado.status == "rascunho" else None
+        await asyncio.to_thread(_db, lambda con: marcar(con, item["id"], "pronto", rascunho_id))
+        lote.feitos += 1
+
+    async def _falhar(self, item: dict, motivo: str, com_nova_tentativa: bool) -> None:
+        await asyncio.to_thread(_db, lambda con: marcar(con, item["id"], "erro", erro=motivo))
+        lote = self.lotes.get(item["chat_id"])
+        if lote:
+            lote.erros += 1
+            lote.feitos += 1
+        await self.enviar(item["chat_id"], ui.texto_erro_do_audio(item["enviado_em"], motivo),
+                          ui.teclado_erro_do_audio(item["id"]) if com_nova_tentativa else None, responder_a=item["message_id"])
+
+    async def _concluir_lotes(self) -> None:
+        """Fila vazia: avisa o resultado do lote (se foi grande) e começa do zero."""
+        for chat, lote in list(self.lotes.items()):
+            self.lotes.pop(chat, None)
+            if lote.total >= LIMITE_PARA_AVISAR:
+                await self.enviar(chat, ui.texto_fim_da_fila(lote.sem_duvida, lote.com_duvida, lote.erros),
+                                  ui.teclado_fim_da_fila(lote.sem_duvida, lote.com_duvida))
+                logger.info("[TELEGRAM] fila concluída para %s: %d sem dúvida, %d com dúvida, %d com erro", chat, lote.sem_duvida, lote.com_duvida, lote.erros)
+
+    # ---- cliques ----
+
+    async def _clique(self, cb: dict) -> None:
+        mensagem = cb.get("message") or {}
+        chat = str((mensagem.get("chat") or {}).get("id", ""))
+        if chat not in self.chats:
+            await self._responder_clique(cb["id"], "Este chat não está liberado.", True)
+            return
+        info = ui.interpretar_callback(cb.get("data") or "")
+        if info is None:
+            await self._responder_clique(cb["id"])
+            return
+        logger.info("[TELEGRAM] clique %s", cb["data"])
+        message_id = mensagem.get("message_id")
+        tarefa = asyncio.create_task(self._executar_clique(info, chat))
+        respondido = False
+        try:
+            atualizacao = await asyncio.wait_for(asyncio.shield(tarefa), RESPOSTA_RAPIDA)
+        except asyncio.TimeoutError:
+            # A ação demora (por exemplo, o n8n enviando o e-mail): o Telegram recusa responder depois de poucos segundos.
+            await self._responder_clique(cb["id"])
+            respondido = True
+            atualizacao = await tarefa
+        if not respondido:
+            await self._responder_clique(cb["id"], atualizacao["toast"], atualizacao["alerta"])
+        if atualizacao["editar"] and message_id:
+            await self._editar(chat, message_id, atualizacao["texto"], atualizacao["teclado"])
+
+    async def _executar_clique(self, info: dict, chat: str) -> dict:
+        tipo = info["tipo"]
+        try:
+            if tipo == "t":
+                ok = await asyncio.to_thread(_db, reenfileirar, info["fila_id"])
+                if ok:
+                    item = await asyncio.to_thread(_db, obter_item, info["fila_id"])
+                    lote = self.lotes.setdefault(item["chat_id"], Lote(primeiro=item["enviado_em"], ultimo=item["enviado_em"]))
+                    lote.total += 1
+                    self._acordar.set()
+                return {"toast": "", "alerta": False, "editar": ok, "teclado": [], "texto": "🔁 Tentando de novo…" if ok else ""}
+            if tipo == "a":
+                return await self._confirmar_todos(chat)
+            if tipo == "p":
+                await self._mostrar_pendentes(chat, so_com_duvida=True)
+                return {"toast": "", "alerta": False, "editar": False, "teclado": [], "texto": ""}
+            dono = DonoDoRascunho(chat_id=chat)
+            if tipo == "c":
+                modelo = await self.servicos.confirmar(info["id"], dono)
+            elif tipo == "x":
+                modelo = await self.servicos.cancelar(info["id"], dono)
+            elif tipo == "r":
+                modelo = await self.servicos.responder(info["id"], RespostaDuvida(
+                    indice=info["indice"], id_produto=info["produto"] or None, chat_id=chat))
+            else:  # "i"
+                modelo = await self.servicos.intencao(info["id"], EscolhaDeIntencao(acao=info["acao"], chat_id=chat))
+            return ui.atualizacao_do_clique(modelo.model_dump())
+        except HTTPException as erro:
+            return ui.atualizacao_do_clique(None, (erro.status_code, erro.detail))
+        except Exception:
+            logger.exception("[TELEGRAM] falha ao tratar o clique %s", info)
+            return ui.atualizacao_do_clique(None, (500, "Não consegui agora. Tente de novo."))
+
+    async def _confirmar_todos(self, chat: str) -> dict:
+        """Confirma, um por um, os rascunhos deste chat que estão prontos e sem dúvida."""
+        abertos = await asyncio.to_thread(_db, rascunhos.abertos, chat)
+        confirmados = falhas = 0
+        for r in abertos:
+            if r["estado"] != "aguardando_confirmacao":
+                continue
+            try:
+                await self.servicos.confirmar(r["id"], DonoDoRascunho(chat_id=chat))
+                confirmados += 1
+            except HTTPException:
+                falhas += 1
+        restantes = [r for r in await asyncio.to_thread(_db, rascunhos.abertos, chat)]
+        com_duvida = sum(1 for r in restantes if r["estado"] != "aguardando_confirmacao")
+        texto = f"✅ {confirmados} confirmado{'s' if confirmados != 1 else ''}."
+        if falhas:
+            texto += f" {falhas} não deu certo, veja em /pendentes."
+        if com_duvida:
+            texto += f"\n🔎 {com_duvida} ainda {'precisa' if com_duvida == 1 else 'precisam'} de você."
+        logger.info("[TELEGRAM] confirmar todos: %d confirmados, %d falhas", confirmados, falhas)
+        return {"toast": f"{confirmados} confirmados", "alerta": False, "editar": True, "texto": texto,
+                "teclado": ui.teclado_fim_da_fila(0, com_duvida)}
+
+    async def _mostrar_pendentes(self, chat: str, so_com_duvida: bool) -> None:
+        abertos = await asyncio.to_thread(_db, rascunhos.abertos, chat)
+        if so_com_duvida:
+            abertos = [r for r in abertos if r["estado"] != "aguardando_confirmacao"]
+        if not abertos:
+            await self.enviar(chat, "Nada pendente por aqui. 👍")
+            return
+        for r in abertos[:50]:
+            modelo = _para_dict(r)
+            cabecalho = f"🕐 Áudio das {ui.hora_local(r['origem_em'])}" if r.get("origem_em") else None
+            await self.enviar(chat, ui.texto_rascunho(modelo, cabecalho), ui.teclado_rascunho(modelo))
+        if len(abertos) > 50:
+            await self.enviar(chat, f"… e mais {len(abertos) - 50}. Resolva estes e use /pendentes de novo.")
+
+    # ---- situação ----
+
+    async def situacao(self) -> dict:
+        por_estado = await asyncio.to_thread(_db, contar_por_estado)
+        return {"ativo": True, "fila": {e: por_estado.get(e, 0) for e in ("pendente", "processando", "pronto", "erro")},
+                "processando": self.processando["message_id"] if self.processando else None,
+                "lotes": {c: {"total": l.total, "feitos": l.feitos} for c, l in self.lotes.items()}}
+
+
+def _para_dict(r: dict) -> dict:
+    """Rascunho do banco no formato que o telegram_ui espera (o mesmo do model_dump)."""
+    return {**r, "aviso": None}
+
+
+def criar_servico(servicos: Servicos) -> ServicoTelegram | None:
+    """Liga o bot se houver token e o modo for "api" (padrão). TELEGRAM_MODO=n8n mantém o workflow antigo do n8n."""
+    token = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
+    modo = os.getenv("TELEGRAM_MODO", "api").strip().lower()
+    if not token or modo != "api":
+        return None
+    chats = {c.strip() for c in os.getenv("TELEGRAM_CHAT_IDS", "").split(",") if c.strip()}
+    return ServicoTelegram(token, chats, servicos)
+
+
+def registrar_servico(servico: ServicoTelegram | None) -> None:
+    global _servico
+    _servico = servico
+
+
+@router.get("/telegram/fila")
+async def situacao_da_fila():
+    if _servico is None:
+        return {"ativo": False}
+    return await _servico.situacao()

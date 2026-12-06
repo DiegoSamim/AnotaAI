@@ -48,6 +48,8 @@ def _migrar_rascunhos(con: sqlite3.Connection) -> None:
     colunas = {linha[1] for linha in con.execute("PRAGMA table_info(rascunhos)")}
     if "origem_id" not in colunas:
         con.execute("ALTER TABLE rascunhos ADD COLUMN origem_id TEXT")
+    if "origem_em" not in colunas:
+        con.execute("ALTER TABLE rascunhos ADD COLUMN origem_em TEXT")
     con.execute(
         "CREATE UNIQUE INDEX IF NOT EXISTS idx_rascunhos_origem ON rascunhos (chat_id, origem_id) WHERE origem_id IS NOT NULL"
     )

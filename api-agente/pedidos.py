@@ -157,9 +157,13 @@ def calcular(con, itens: list[dict], pedido: bool) -> int | None:
     return total
 
 
-def registrar(con, id_pedido: str, interpretacao: Interpretacao, transcricao: str | None) -> tuple[list[LinhaPedido], str]:
-    """Grava as linhas do pedido com o preço atual do catálogo. O total vem do banco, nunca do agente."""
-    agora = datetime.now(timezone.utc).isoformat(timespec="seconds")
+def registrar(
+    con, id_pedido: str, interpretacao: Interpretacao, transcricao: str | None, data_hora: str | None = None,
+) -> tuple[list[LinhaPedido], str]:
+    """Grava as linhas do pedido com o preço atual do catálogo. O total vem do banco, nunca do agente.
+
+    data_hora é a hora em que a pessoa pediu (o áudio); sem ela vale o momento da gravação."""
+    agora = data_hora or datetime.now(timezone.utc).isoformat(timespec="seconds")
     status = "pago" if interpretacao.pago else "pendente"
     linhas = []
     for item in interpretacao.itens:
