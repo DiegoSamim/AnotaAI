@@ -169,10 +169,10 @@ export function RecordCard({ state, transcript, flow, onRetry, onRecordAgain, on
           <h3>{result.acao === "registrar_pedido" ? "Itens do pedido" : "Itens da reposição"}</h3>
           <ul className="items">
             {result.linhas?.length > 0
-              ? result.linhas.map((linha) => (
-                  <li key={linha.id_produto}>
-                    <span>{linha.quantidade}x {linha.nome}</span>
-                    <span className="qty">{money(linha.valor_total_centavos)}</span>
+              ? result.linhas.map((linha, index) => (
+                  <li key={`${linha.id_produto ?? "avulso"}-${index}`}>
+                    <span>{linha.quantidade}x {linha.nome}{linha.descricao ? ` (${linha.descricao})` : ""}</span>
+                    <span className="qty">{linha.valor_total_centavos != null ? money(linha.valor_total_centavos) : "valor a informar"}</span>
                   </li>
                 ))
               : result.itens.map((item, index) => (

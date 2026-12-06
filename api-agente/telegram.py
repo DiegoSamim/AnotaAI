@@ -24,7 +24,7 @@ from fastapi import APIRouter, HTTPException
 import rascunhos
 import telegram_ui as ui
 from db import conexao
-from schemas import DonoDoRascunho, EscolhaDeIntencao, RespostaDuvida
+from schemas import DonoDoRascunho, EscolhaDeIntencao, RespostaDuvida, ValorDoItem
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -51,6 +51,7 @@ class Servicos:
     responder: Callable[..., Awaitable[Any]]
     intencao: Callable[..., Awaitable[Any]]
     cancelar: Callable[..., Awaitable[Any]]
+    valor: Callable[..., Awaitable[Any]] | None = None
 
 
 @dataclass
@@ -84,6 +85,24 @@ def ler_offset(con) -> int | None:
 
 def gravar_offset(con, offset: int) -> None:
     con.execute("INSERT INTO telegram_estado (chave, valor) VALUES ('offset', ?) ON CONFLICT(chave) DO UPDATE SET valor = excluded.valor", (str(offset),))
+
+
+def esperar_valor(con, chat_id: str, rascunho_id: str, indice: int) -> None:
+    """O próximo texto deste chat com um valor é o preço do item avulso."""
+    con.execute("INSERT INTO telegram_estado (chave, valor) VALUES (?, ?) ON CONFLICT(chave) DO UPDATE SET valor = excluded.valor",
+                (f"valor:{chat_id}", f"{rascunho_id}:{indice}"))
+
+
+def valor_esperado(con, chat_id: str) -> tuple[str, int] | None:
+    linha = con.execute("SELECT valor FROM telegram_estado WHERE chave = ?", (f"valor:{chat_id}",)).fetchone()
+    if not linha:
+        return None
+    rascunho_id, _, indice = linha[0].partition(":")
+    return rascunho_id, int(indice)
+
+
+def limpar_valor_esperado(con, chat_id: str) -> None:
+    con.execute("DELETE FROM telegram_estado WHERE chave = ?", (f"valor:{chat_id}",))
 
 
 def enfileirar(con, update_id: int, chat_id: str, message_id: int, file_id: str, enviado_em: str) -> bool:
@@ -287,6 +306,10 @@ class ServicoTelegram:
         arquivo = m.get("voice") or m.get("audio")
         if not arquivo:
             texto = (m.get("text") or "").strip().lower()
+            if not texto.startswith("/") and await self._receber_valor(chat, m):
+                return None
+            if texto.startswith("/"):
+                await asyncio.to_thread(_db, limpar_valor_esperado, chat)
             if texto.startswith("/pendentes"):
                 await self._mostrar_pendentes(chat, so_com_duvida=False)
             else:
@@ -303,6 +326,27 @@ class ServicoTelegram:
         lote.ultimo = max(lote.ultimo or enviado_em, enviado_em)
         logger.info("[TELEGRAM] áudio na fila: mensagem %s de %s (%d no lote)", m["message_id"], ui.hora_local(enviado_em), lote.total)
         return chat
+
+    async def _receber_valor(self, chat: str, m: dict) -> bool:
+        """Texto que chega depois de "Informar valor": é o preço do item avulso. True se tratou a mensagem."""
+        esperado = await asyncio.to_thread(_db, valor_esperado, chat)
+        if not esperado or self.servicos.valor is None:
+            return False
+        valor = ui.valor_do_texto(m.get("text") or "")
+        if valor is None:
+            await self.enviar(chat, "Não entendi o valor. Envie só o número, por exemplo 18 ou 18,50.", responder_a=m["message_id"])
+            return True
+        rascunho_id, indice = esperado
+        try:
+            r = await self.servicos.valor(rascunho_id, ValorDoItem(indice=indice, valor_centavos=valor, chat_id=chat))
+        except HTTPException as erro:
+            await asyncio.to_thread(_db, limpar_valor_esperado, chat)
+            await self.enviar(chat, f"⚠️ {erro.detail}", responder_a=m["message_id"])
+            return True
+        await asyncio.to_thread(_db, limpar_valor_esperado, chat)
+        modelo = r.model_dump()
+        await self.enviar(chat, ui.texto_rascunho(modelo), ui.teclado_rascunho(modelo), responder_a=m["message_id"])
+        return True
 
     async def _anunciar_inicio(self, chat: str) -> None:
         lote = self.lotes.get(chat)
@@ -448,13 +492,23 @@ class ServicoTelegram:
                 await self._mostrar_pendentes(chat, so_com_duvida=True)
                 return {"toast": "", "alerta": False, "editar": False, "teclado": [], "texto": ""}
             dono = DonoDoRascunho(chat_id=chat)
+            if tipo == "v":
+                r = await asyncio.to_thread(_db, rascunhos.obter, info["id"], chat)
+                item = r["itens"][info["indice"]] if 0 <= info["indice"] < len(r["itens"]) else None
+                if r["estado"] not in ("aguardando_confirmacao", "aguardando_resposta") or not item or not item.get("avulso"):
+                    return ui.atualizacao_do_clique(None, (409, "Este item não aceita mais valor."))
+                await asyncio.to_thread(_db, esperar_valor, chat, info["id"], info["indice"])
+                await self.enviar(chat, f"💲 Qual o valor de uma unidade de {ui.nome_do_item(item)}? "
+                                        "Responda só com o número, por exemplo 18 ou 18,50.")
+                return {"toast": "", "alerta": False, "editar": False, "teclado": [], "texto": ""}
             if tipo == "c":
                 modelo = await self.servicos.confirmar(info["id"], dono)
             elif tipo == "x":
                 modelo = await self.servicos.cancelar(info["id"], dono)
             elif tipo == "r":
+                avulso = info["produto"] == -1
                 modelo = await self.servicos.responder(info["id"], RespostaDuvida(
-                    indice=info["indice"], id_produto=info["produto"] or None, chat_id=chat))
+                    indice=info["indice"], id_produto=None if avulso else (info["produto"] or None), avulso=avulso, chat_id=chat))
             else:  # "i"
                 modelo = await self.servicos.intencao(info["id"], EscolhaDeIntencao(acao=info["acao"], chat_id=chat))
             return ui.atualizacao_do_clique(modelo.model_dump())
