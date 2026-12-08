@@ -1,70 +1,44 @@
-# AnotaAI — n8n e caixa local
+# AnotaAI — e-mail de reposição (n8n, opcional)
 
-O n8n recebe os comandos da API e escolhe a ação. Pedidos vão para uma tabela. Reposições vão para a caixa local Mailpit, que representa um contato de demonstração. Nenhum e-mail sai para a internet.
+O AnotaAI funciona sem o n8n: pedidos, despesas, Telegram e relatórios são feitos pela API. Este workflow é um **destino extra** da reposição: quando alguém confirma uma reposição, além de ir ao grupo do Telegram, a API chama um webhook do n8n que envia a lista por e-mail. É também um exemplo pequeno de integração com uma ferramenta de automação.
 
-> **Usando `docker compose up --build` na raiz?** Então nada abaixo é necessário. O n8n cria a conta local (`admin@anotaai.local` / `Anotaai123`), a credencial SMTP, a tabela `pedidos` e publica o fluxo sozinho, usando os arquivos de [`setup/`](setup/) e o script [`docker/n8n-entrypoint.sh`](../docker/n8n-entrypoint.sh). Este guia serve para configurar à mão ou entender cada passo.
-
-## 1. Iniciar os serviços
-
-Na raiz do projeto, execute:
-
-```sh
-docker compose up -d
+```text
+API  --POST /webhook/anotaai-->  Webhook  →  Escolher ação  →  Enviar reposição (e-mail)  →  Confirmar reposição
 ```
 
-O primeiro início baixa as imagens. Acesse [n8n](http://localhost:5678) e [Mailpit](http://localhost:8025). Na primeira abertura, crie sua conta local do n8n. O volume n8n_data conserva os dados quando os contêineres são parados.
+## Ligar
 
-Se o Docker informar permissão negada, verifique se o serviço Docker está em execução e se seu usuário tem acesso a ele.
-
-## 2. Criar a tabela
-
-1. No n8n, entre no seu projeto pessoal e abra **Data tables**.
-2. Crie uma tabela chamada `pedidos`.
-3. Adicione as colunas `comando_id` e `itens_json`, ambas do tipo **String**.
-4. Salve. A tabela pode começar vazia.
-
-## 3. Importar e configurar o fluxo
-
-1. Em **Workflows**, crie um fluxo e use o menu de opções para **Import from file**. Selecione `n8n/anotaai.json` neste repositório.
-2. Abra o nó **Salvar pedido**. Verifique se a Data Table selecionada por nome é `pedidos` e as colunas e filtro são reconhecidos.
-3. Abra **Enviar reposição** e crie uma credencial **SMTP account**:
-   - Host: `mailpit`
-   - Port: `1025`
-   - User e Password: `teste` em ambos os campos.
-   - SSL/TLS: desligado. Em **Disable STARTTLS**, selecione ligado.
-4. Salve a credencial e associe-a ao nó (o JSON já referencia uma credencial `anotaai-smtp`, que pode aparecer como não encontrada: selecione a que você criou). A caixa Mailpit local aceita esses dados fictícios.
-5. Confira os nós: **Webhook** recebe o JSON; **Escolher ação** envia para **Salvar pedido** ou **Enviar reposição**; os nós **Confirmar** respondem à API. A saída 2 do Switch rejeita ações desconhecidas.
-6. Salve o fluxo. No **Webhook**, clique em **Listen for test event** e use a URL de teste indicada pelo próprio nó.
-
-## 4. Testar o webhook
-
-Com o fluxo aguardando o evento de teste, execute no terminal, substituindo a URL pela URL de teste exibida pelo n8n:
+No `.env` da raiz:
 
 ```sh
-curl -X POST http://localhost:5678/webhook-test/anotaai \
-  -H 'Content-Type: application/json' \
-  -d '{"comando_id":"teste-pedido-1","acao":"registrar_pedido","itens":[{"nome":"X","quantidade":1,"unidade":"unidade","variacao":"duplo"},{"nome":"Coca-Cola","quantidade":1,"unidade":"unidade","variacao":null}],"pergunta":null}'
+COMPOSE_PROFILES=email
+EMAIL_DE_REPOSICAO=sim
 ```
-
-A resposta deve conter status executado e o mesmo identificador. Abra a tabela pedidos para conferir os itens. O webhook de teste precisa estar novamente em escuta para cada teste manual.
-
-Repita com a lista abaixo e confira a mensagem em http://localhost:8025:
 
 ```sh
-curl -X POST http://localhost:5678/webhook-test/anotaai \
-  -H 'Content-Type: application/json' \
-  -d '{"comando_id":"teste-reposicao-1","acao":"enviar_reposicao","itens":[{"nome":"Tomate","quantidade":null,"unidade":null,"variacao":null},{"nome":"Pão","quantidade":2,"unidade":"pacote","variacao":null}],"pergunta":null}'
+docker compose up -d --build
 ```
 
-## 5. Publicar e conectar à API
+O n8n se configura sozinho na primeira execução ([`docker/n8n-entrypoint.sh`](../docker/n8n-entrypoint.sh)): cria uma conta local (`admin@anotaai.local` / `Anotaai123`, só para demonstração), a credencial SMTP e publica o workflow [`anotaai.json`](anotaai.json), reimportando-o quando o arquivo muda.
 
-1. Salve e publique o workflow no n8n.
-2. Confira no nó **Webhook** a URL de produção. O padrão é `http://localhost:5678/webhook/anotaai`.
-3. Configure `N8N_WEBHOOK_URL` no `api-agente/.env`. Reinicie a API após alterar o arquivo.
-4. Inicie a API e o frontend conforme os READMEs do projeto. Grave um pedido e confira a referência exibida na Data Table. Grave uma reposição e abra o Mailpit.
+- Editor do n8n: <http://localhost:5678>
+- Caixa de e-mail local (Mailpit): <http://localhost:8025>. Nada sai para a internet.
 
-## 6. Evidências do desafio
+## Testar
 
-Salve no README ou em documento complementar prints legendados do fluxo inteiro, da configuração de cada nó, de uma execução bem-sucedida, das entradas e saídas importantes, da tabela com o pedido e da mensagem na caixa local. Exporte o workflow configurado pelo menu do n8n e revise o arquivo para garantir que não contém credenciais.
+```sh
+curl -X POST http://localhost:5678/webhook/anotaai -H 'Content-Type: application/json' \
+  -d '{"comando_id":"teste-1","acao":"enviar_reposicao","itens":[{"nome":"Tomate","quantidade":null,"unidade":null,"variacao":null},{"nome":"Pão","quantidade":2,"unidade":"pacote","variacao":null}],"pergunta":null}'
+```
 
-Se a tela mostrar **Não foi possível confirmar a execução**, use o comando_id exibido para procurar a execução no histórico do n8n e conferir a tabela ou a caixa antes de tentar novamente. O sistema não repete automaticamente ações que podem já ter acontecido.
+A resposta tem `status: executado` e o mesmo `comando_id`; a mensagem aparece no Mailpit. Qualquer ação diferente de `enviar_reposicao` é rejeitada com erro 400.
+
+## Como a API usa
+
+- Só chama o webhook se `N8N_WEBHOOK_URL` estiver definida (o Compose define quando `EMAIL_DE_REPOSICAO` está preenchida). Sem ela, o e-mail fica "desligado" e nada é avisado.
+- A despesa é **salva antes**: se o n8n estiver fora do ar, a reposição não se perde. O bot avisa "⚠️ O e-mail de reposição não foi enviado".
+- A API só considera o envio confirmado se a resposta trouxer `status: executado`, a mesma `acao` e o mesmo `comando_id`.
+
+## Usar sem Docker
+
+Rode o n8n por conta própria, importe `anotaai.json` (menu do workflow, *Import from file*), crie uma credencial SMTP apontando para a sua caixa de e-mail, publique o workflow e defina `N8N_WEBHOOK_URL` (por exemplo `http://localhost:5678/webhook/anotaai`) no `.env` da API. O webhook não tem autenticação: antes de expor na internet, use *Header Auth*.

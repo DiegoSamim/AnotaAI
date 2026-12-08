@@ -1,26 +1,25 @@
-# AnotaAI — Frontend
+# AnotaAI — interface web (opcional)
 
-Página para ditar um pedido em português e acompanhar a transcrição enquanto fala.
+Uma tela para ditar um pedido em português e acompanhar cada etapa: **Transcrição → Agente → Confirmação → Automação**. É o mesmo fluxo do bot do Telegram, com o Whisper rodando **no navegador** (o áudio não sai da máquina).
 
-## Executar a interface
+## Com Docker
 
-Na raiz do projeto, use Node.js 22.12 ou posterior, ou Node.js 20 a partir da versão 20.19. Instale as dependências, prepare o modelo uma vez e inicie o Vite.
+```sh
+docker compose --profile web up -d --build     # na raiz do projeto
+```
+
+Abra <http://localhost:8080>. O build baixa o Whisper small (cerca de 250 MB). O nginx ([`docker/nginx.conf`](docker/nginx.conf)) serve a interface com os cabeçalhos COOP/COEP, que o Whisper em WebAssembly exige, e encaminha `/api` para a API.
+
+## Desenvolvimento
+
+Node.js 22.12 ou posterior (ou 20.19 ou posterior), com a API rodando na porta 8000.
 
 ```sh
 npm ci
-npm run prepare:model
-npm run dev
+npm run prepare:model     # baixa os pesos do Whisper small para public/models (uma vez)
+npm run dev               # http://localhost:5173
 ```
 
-Abra o endereço local exibido pelo Vite, geralmente `http://localhost:5173`. Clique em **Gravar áudio** (o botão fica dentro do balão da ilustração), permita o acesso ao microfone e aguarde **Ouvindo…**. A tela exibe uma prévia conforme o Whisper processa o áudio. Clique em **Parar** para obter a transcrição final.
+Clique em **Gravar áudio**, permita o microfone e fale; **Parar** gera a transcrição final. A tela chama `POST /rascunhos` na API e mostra o resumo, as dúvidas como botões, a escolha entre pedido, reposição e compra, e a confirmação. O Whisper roda em um Web Worker (Transformers.js); o primeiro uso de cada aba carrega o modelo na memória. Requer Chrome ou Edge atuais e `localhost` ou HTTPS.
 
-A interface usa React e Vite. O preparo baixa cerca de 250 MB de pesos do Whisper Small e os salva em `public/models/`. O Transformers.js roda o modelo em um Web Worker com WebAssembly. Depois do preparo, o áudio e a transcrição permanecem no navegador. O primeiro uso de cada aba carrega o modelo na memória. [Whisper Small ONNX](https://huggingface.co/onnx-community/whisper-small) · [Transformers.js](https://huggingface.co/docs/transformers.js)
-
-Use `npm run build` para gerar a aplicação estática e `npm run preview` para conferi-la localmente.
-
-
-## Integração com a API
-
-Inicie também a [API do agente](../api-agente/README.md) na porta 8000. Após parar a gravação, o frontend chama `POST /comandos/interpretar` (etapa **Agente**) e, se a ação for executável, `POST /comandos/executar` (etapa **Automação**). A linha do tempo do cartão "Último registro" avança conforme cada chamada termina. Uma pergunta de esclarecimento deixa a automação como "Sem ação" e pede uma nova gravação. Configure antes o n8n seguindo o [guia](../n8n/README.md).
-
-Com Docker, o `Dockerfile` desta pasta gera a aplicação estática e o nginx (`docker/nginx.conf`) serve a interface com os cabeçalhos COOP/COEP e encaminha `/api` para a API.
+`npm run build` gera a aplicação estática e `npm run preview` a confere localmente.
