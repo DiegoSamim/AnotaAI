@@ -398,13 +398,17 @@ async def valores_da_despesa_por_audio(conteudo: bytes, id_despesa: int) -> dict
 
 
 async def entregar_despesa(id_despesa: int, interpretacao: Interpretacao | None = None) -> dict[str, str]:
-    """Reposição pendente: mensagem no grupo do Telegram e e-mail (n8n). Devolve {destino: enviado|falhou|desligado}."""
+    """Reposição pendente: mensagem no grupo do Telegram e, se N8N_WEBHOOK_URL estiver definida, e-mail pelo n8n.
+    Devolve {destino: enviado|falhou|desligado}."""
     entregas = {"grupo": await telegram.notificar_grupo(id_despesa)}
     if interpretacao is None:
         with conexao() as con:
             d = despesas.obter(con, id_despesa)
         interpretacao = Interpretacao(acao="enviar_reposicao", pergunta=None, itens=[
             {"nome": i["nome"], "quantidade": i["quantidade"], "unidade": i["unidade"], "variacao": None} for i in d["itens"]])
+    if not os.getenv("N8N_WEBHOOK_URL", "").strip():  # e-mail é opcional: sem o n8n configurado, nada a avisar
+        entregas["email"] = "desligado"
+        return entregas
     try:
         await enviar_ao_n8n(interpretacao)
         entregas["email"] = "enviado"

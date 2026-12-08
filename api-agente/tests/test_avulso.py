@@ -32,10 +32,7 @@ class AvulsoTests(unittest.TestCase):
         env.start()
         self.addCleanup(env.stop)
         self.cliente = TestClient(app)
-        with conexao() as con:  # "tapioca" vira um tipo do cardápio quando há mais de um produto com essa palavra
-            categoria = con.execute("SELECT id_categoria FROM categorias WHERE nome = 'Lanches'").fetchone()[0]
-            for nome, valor in (("Tapioca de Frango com Queijo", 1500), ("Tapioca de Coco", 1200)):
-                con.execute("INSERT INTO produtos (nome, valor_centavos, id_categoria) VALUES (?, ?, ?)", (nome, valor, categoria))
+        # O cardápio de exemplo já tem três tapiocas: "tapioca" é um tipo do cardápio (mais de um produto com a palavra).
 
     def criar(self, interpretacao, texto="pedido teste"):
         with patch("main._chamar_gemini", new=AsyncMock(return_value=interpretacao)):

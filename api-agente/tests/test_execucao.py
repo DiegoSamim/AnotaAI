@@ -24,7 +24,7 @@ class ExecucaoTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         pasta = tempfile.TemporaryDirectory()
         self.addCleanup(pasta.cleanup)
-        env = patch.dict("os.environ", {"DB_PATH": str(Path(pasta.name) / "teste.db")})
+        env = patch.dict("os.environ", {"DB_PATH": str(Path(pasta.name) / "teste.db"), "N8N_WEBHOOK_URL": "http://n8n.teste/webhook/anotaai"})
         env.start()
         self.addCleanup(env.stop)
         self.pedido = Resposta(

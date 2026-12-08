@@ -217,7 +217,7 @@ def definir_intencao(con, id_rascunho: str, acao: str, chat_id: str | None = Non
     """A pessoa escolheu pedido, reposição ou compra para um rascunho que estava sem ação definida.
 
     Só então os itens são conferidos no catálogo, porque as regras mudam: pedido só aceita produto de venda
-    e quantidade inteira; reposição aceita qualquer coisa.
+    e quantidade inteira; reposição e compra aceitam qualquer coisa, e só reconhecem insumos.
     """
     r = obter(con, id_rascunho, chat_id, exigir_aberto=True)
     if r["estado"] != "aguardando_intencao":

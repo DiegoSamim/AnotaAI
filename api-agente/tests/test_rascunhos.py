@@ -37,7 +37,8 @@ class RascunhoTests(unittest.TestCase):
     def setUp(self):
         pasta = tempfile.TemporaryDirectory()
         self.addCleanup(pasta.cleanup)
-        env = patch.dict("os.environ", {"DB_PATH": str(Path(pasta.name) / "teste.db"), "SUPABASE_URL": "", "SUPABASE_SECRET_KEY": ""})
+        env = patch.dict("os.environ", {"DB_PATH": str(Path(pasta.name) / "teste.db"), "SUPABASE_URL": "", "SUPABASE_SECRET_KEY": "",
+                                       "N8N_WEBHOOK_URL": "http://n8n.teste/webhook/anotaai"})
         env.start()
         self.addCleanup(env.stop)
         self.cliente = TestClient(app)
@@ -159,10 +160,9 @@ class RascunhoTests(unittest.TestCase):
     def test_id_escolhido_pela_ia_nao_vale_quando_o_nome_serve_para_outro_produto(self):
         with conexao() as con:
             categoria = con.execute("SELECT id_categoria FROM categorias WHERE nome = 'Lanches'").fetchone()[0]
-            ids = {}
-            for nome in ("Tapioca de Frango com Queijo", "Sanduíche de Frango e Queijo"):
-                cursor = con.execute("INSERT INTO produtos (nome, valor_centavos, id_categoria) VALUES (?, 1400, ?)", (nome, categoria))
-                ids[nome] = cursor.lastrowid
+            cursor = con.execute("INSERT INTO produtos (nome, valor_centavos, id_categoria) VALUES ('Sanduíche de Frango e Queijo', 1400, ?)", (categoria,))
+            ids = {"Sanduíche de Frango e Queijo": cursor.lastrowid,  # a tapioca de frango e queijo já está no cardápio de exemplo
+                   "Tapioca de Frango com Queijo": con.execute("SELECT id_produto FROM produtos WHERE nome = 'Tapioca de Frango com Queijo'").fetchone()[0]}
         r = self.criar(pedido(item("frango com queijo", 1, ids["Tapioca de Frango com Queijo"])))
         self.assertEqual(r["estado"], "aguardando_resposta")
         rotulos = [o["rotulo"] for o in r["duvidas"][0]["opcoes"]]

@@ -33,7 +33,8 @@ class BancoComDespesas(unittest.TestCase):
     def setUp(self):
         pasta = tempfile.TemporaryDirectory()
         self.addCleanup(pasta.cleanup)
-        env = patch.dict("os.environ", {"DB_PATH": str(Path(pasta.name) / "teste.db"), "SUPABASE_URL": "", "SUPABASE_SECRET_KEY": "", "FUSO_HORARIO": "UTC"})
+        env = patch.dict("os.environ", {"DB_PATH": str(Path(pasta.name) / "teste.db"), "SUPABASE_URL": "", "SUPABASE_SECRET_KEY": "", "FUSO_HORARIO": "UTC",
+                                       "N8N_WEBHOOK_URL": "http://n8n.teste/webhook/anotaai"})
         env.start()
         self.addCleanup(env.stop)
         self.cliente = TestClient(app)
@@ -191,6 +192,19 @@ class DespesaPelaApiTests(BancoComDespesas):
             e = self.cliente.post(f"/rascunhos/{r['id']}/confirmar").json()
         self.assertEqual((e["despesa"]["status"], e["entregas"]), ("pendente", {"grupo": "falhou", "email": "enviado"}))
         self.assertEqual(self.cliente.get(f"/despesas/{e['despesa']['id']}").json()["status"], "pendente")
+
+    def test_despesa_so_reconhece_insumos_o_resto_fica_como_foi_dito(self):
+        r = self.criar(Interpretacao(acao="registrar_compra", pergunta=None, itens=[item("laranja"), item("café"), item("pão", 2, "pacote")]))
+        self.assertEqual([i["nome"] for i in r["itens"]], ["laranja", "café", "Pão"])  # "laranja" não vira o suco que se vende
+        self.assertEqual([i["id_produto"] is not None for i in r["itens"]], [False, False, True])
+
+    def test_sem_n8n_configurado_o_email_fica_desligado_e_nao_e_chamado(self):
+        r = self.criar(Interpretacao(acao="enviar_reposicao", pergunta=None, itens=[item("tomate")]))
+        with patch.dict("os.environ", {"N8N_WEBHOOK_URL": ""}), patch("main.telegram.notificar_grupo", new=AsyncMock(return_value="desligado")), \
+             patch("main.enviar_ao_n8n", new=AsyncMock()) as email:
+            e = self.cliente.post(f"/rascunhos/{r['id']}/confirmar").json()
+        self.assertEqual((e["despesa"]["status"], e["entregas"]), ("pendente", {"grupo": "desligado", "email": "desligado"}))
+        email.assert_not_awaited()
 
     def test_a_palavra_dita_vale_entre_reposicao_e_compra(self):
         r = self.criar(Interpretacao(acao="enviar_reposicao", pergunta=None, itens=[item("café")]), "Compra, café")

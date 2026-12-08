@@ -64,11 +64,11 @@ class CatalogoTests(BancoTestCase):
     def test_candidatos_com_um_so_no_topo_completa_com_o_nivel_seguinte(self):
         with conexao() as con:
             categoria = con.execute("SELECT id_categoria FROM categorias WHERE nome = 'Lanches'").fetchone()[0]
-            for nome in ("Tapioca de Coco com Nutella", "Tapioca de Coco com Banana e Nutella", "Tapioca de Coco com Doce de Leite"):
+            for nome in ("Tapioca de Morango com Nutella", "Tapioca de Morango com Banana e Nutella", "Tapioca de Morango com Doce de Leite"):
                 con.execute("INSERT INTO produtos (nome, valor_centavos, id_categoria) VALUES (?, 1300, ?)", (nome, categoria))
-            nomes = [p["nome"] for p in catalogo.candidatos(con, "tapioca de coco")]
+            nomes = [p["nome"] for p in catalogo.candidatos(con, "tapioca de morango")]
         self.assertEqual(len(nomes), 3)
-        self.assertEqual(nomes[0], "Tapioca de Coco com Nutella")
+        self.assertEqual(nomes[0], "Tapioca de Morango com Nutella")
 
     def test_candidatos_quando_a_pessoa_diz_mais_que_o_nome(self):
         with conexao() as con:

@@ -45,7 +45,7 @@ def conciliar(con, interpretacao: Interpretacao) -> Interpretacao:
             itens[("avulso", len(itens))] = item.model_dump()
             continue
         produto = _produto_do_item(con, item)
-        valido = produto and produto["ativo"] and (produto["vendavel"] or not pedido)
+        valido = produto and produto["ativo"] and (bool(produto["vendavel"]) == pedido)  # pedido: produto de venda; despesa: insumo
         if not valido:
             if pedido:
                 desconhecidos.append(item.nome)
@@ -97,12 +97,12 @@ def conciliar_para_rascunho(con, interpretacao: Interpretacao) -> tuple[list[dic
     """Confere cada item com o catálogo e, na dúvida, monta as opções em vez de recusar.
 
     Devolve (itens, dúvidas). Cada dúvida aponta o item pelo índice e traz as opções (botões).
-    Pedido só aceita produto de venda. Reposição aceita qualquer produto e também item fora do catálogo.
+    Pedido só aceita produto de venda. Reposição e compra só reconhecem insumos (categorias de despesa); o resto fica como foi dito.
     """
     pedido = interpretacao.acao == "registrar_pedido"
 
     def serve(produto):
-        return bool(produto and produto["ativo"] and (produto["vendavel"] or not pedido))
+        return bool(produto and produto["ativo"] and (bool(produto["vendavel"]) == pedido))  # pedido: venda; despesa: insumo
 
     itens, duvidas = [], []
     for item in interpretacao.itens:

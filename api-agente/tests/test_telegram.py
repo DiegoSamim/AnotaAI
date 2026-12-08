@@ -546,9 +546,6 @@ class IntegracaoComAApiTests(BaseBot):
     async def test_item_avulso_sem_valor_pergunta_o_valor_e_grava_com_ele(self):
         import main
         from schemas import Interpretacao
-        with conexao() as con:  # "tapioca" só é um tipo do cardápio quando há mais de um produto com a palavra
-            categoria = con.execute("SELECT id_categoria FROM categorias WHERE nome = 'Lanches'").fetchone()[0]
-            con.execute("INSERT INTO produtos (nome, valor_centavos, id_categoria) VALUES ('Tapioca de Coco', 1200, ?)", (categoria,))
         pedido = Interpretacao(acao="registrar_pedido", pergunta=None, itens=[
             {"nome": "tapioca de frango, 2 ovos e queijo", "quantidade": 1, "unidade": None, "variacao": None}])
         self.servicos = telegram.Servicos(

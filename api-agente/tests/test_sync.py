@@ -41,7 +41,7 @@ class SyncTests(unittest.IsolatedAsyncioTestCase):
         tabelas = [c[1].strip("/") for c in self.chamadas if c[0] == "POST"]
         self.assertEqual(tabelas, ["categorias", "produtos", "produto_apelidos"])  # pedidos vazio: nada a enviar
         self.assertEqual(len(self.chamadas[0][3]), 4)
-        self.assertEqual(len(self.chamadas[1][3]), 20)
+        self.assertEqual(len(self.chamadas[1][3]), 24)
         self.assertEqual(self.fila(), 0)
 
     async def test_envio_usa_upsert_pela_chave_e_chave_secreta(self):
@@ -125,7 +125,7 @@ class SyncTests(unittest.IsolatedAsyncioTestCase):
         self.chamadas.clear()
         with conexao() as con:
             marcadas = sync.enfileirar_tudo(con)
-        self.assertEqual(marcadas, 4 + 20 + 37)
+        self.assertEqual(marcadas, 4 + 24 + 37)
         await sync.sincronizar(self.transporte())
         self.assertEqual(len(self.chamadas), 3)
 
