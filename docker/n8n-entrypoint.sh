@@ -6,7 +6,6 @@ set -eu
 MARCA=/home/node/.n8n/.anotaai-configurado
 MARCA_CREDENCIAL=/home/node/.n8n/.anotaai-credencial
 MARCA_ACAO=/home/node/.n8n/.anotaai-acao
-MARCA_TELEGRAM=/home/node/.n8n/.anotaai-telegram
 URL=http://127.0.0.1:5678
 EMAIL="${ANOTAAI_N8N_EMAIL:-admin@anotaai.local}"
 SENHA="${ANOTAAI_N8N_SENHA:-Anotaai123}"
@@ -75,18 +74,7 @@ if [ ! -f "$MARCA_CREDENCIAL" ]; then
   fi
 fi
 
-# Reposição por e-mail. O pedido não passa mais pelo n8n: a API grava no próprio banco.
+# Reposição por e-mail. Todo o resto (Telegram, pedidos, despesas) é feito pela API.
 sincronizar /workflow/anotaai.json anotaai-pedidos "$MARCA_ACAO"
-
-# O Telegram é atendido pela API. O workflow antigo, se existir neste volume, é despublicado:
-# dois programas consultando o mesmo bot dão erro 409.
-if [ -f "$MARCA_TELEGRAM" ]; then
-  echo "[anotaai] Despublicando o workflow antigo do Telegram (agora é a API que atende o bot)."
-  if n8n unpublish:workflow --id=anotaai-telegram; then
-    rm -f "$MARCA_TELEGRAM"
-  else
-    echo "[anotaai] Aviso: não foi possível despublicar anotaai-telegram." >&2
-  fi
-fi
 
 exec n8n start
